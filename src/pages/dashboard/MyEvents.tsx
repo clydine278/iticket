@@ -10,6 +10,7 @@ import { CalendarPlus, MapPin, Calendar, Users, Plus, Pencil, Trash2 } from "luc
 import { motion } from "framer-motion";
 import { format } from "date-fns";
 import { toast } from "@/hooks/use-toast";
+import { deleteEventCascade } from "@/lib/eventDelete";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel,
   AlertDialogContent, AlertDialogDescription, AlertDialogFooter,
@@ -38,15 +39,13 @@ const MyEvents = () => {
   }, [user]);
 
   const handleDelete = async (eventId: string) => {
-    // Delete ticket types first, then event
-    await supabase.from("ticket_types").delete().eq("event_id", eventId);
-    const { error } = await supabase.from("events").delete().eq("id", eventId);
-    if (error) {
-      toast({ title: "Error", description: error.message, variant: "destructive" });
-      return;
+    try {
+      await deleteEventCascade(eventId, supabase);
+      toast({ title: "Event deleted", description: "Your event has been removed." });
+      fetchEvents();
+    } catch (error: any) {
+      toast({ title: "Error", description: error.message || "Failed to delete event", variant: "destructive" });
     }
-    toast({ title: "Event deleted", description: "Your event has been removed." });
-    fetchEvents();
   };
 
   const totalSold = (event: any) => event.ticket_types?.reduce((sum: number, t: any) => sum + (t.sold || 0), 0) || 0;

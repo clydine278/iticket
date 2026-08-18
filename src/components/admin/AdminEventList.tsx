@@ -7,6 +7,7 @@ import {
   AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
 import { supabase } from "@/integrations/supabase/client";
+import { deleteEventCascade } from "@/lib/eventDelete";
 import { toast } from "sonner";
 
 interface Props {
@@ -30,10 +31,13 @@ function StatusBadge({ status, endDate }: { status: string; endDate?: string }) 
 
 export function AdminEventList({ events, onRefresh }: Props) {
   const handleDelete = async (eventId: string) => {
-    const { error } = await supabase.from("events").delete().eq("id", eventId);
-    if (error) { toast.error(error.message); return; }
-    toast.success("Event deleted");
-    onRefresh?.();
+    try {
+      await deleteEventCascade(eventId, supabase);
+      toast.success("Event deleted");
+      onRefresh?.();
+    } catch (error: any) {
+      toast.error(error?.message || "Failed to delete event");
+    }
   };
 
   if (events.length === 0) {
