@@ -7,6 +7,7 @@ import Navbar from "@/components/Navbar";
 import Footer from "@/components/Footer";
 import { supabase } from "@/integrations/supabase/client";
 import { format } from "date-fns";
+import { formatPrize } from "@/lib/utils";
 
 const features = [
   { icon: Ticket, title: "Buy Ticket Easily", desc: "Browse upcoming events, pick your seats, and buy tickets instantly.", cta: "Explore Events", link: "/buy-tickets" },
@@ -285,7 +286,7 @@ const Index = () => {
                       <h3 className="font-display font-bold text-sm">{ch.title}</h3>
                       {ch.prize && (
                         <span className="bg-primary text-primary-foreground text-[10px] font-bold px-2 py-0.5 rounded-full whitespace-nowrap">
-                          ₦{Number(ch.prize).toLocaleString()}
+                          {formatPrize(ch.prize)}
                         </span>
                       )}
                     </div>

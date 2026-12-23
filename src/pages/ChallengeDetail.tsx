@@ -8,6 +8,7 @@ import Navbar from "@/components/Navbar";
 import Footer from "@/components/Footer";
 import { supabase } from "@/integrations/supabase/client";
 import { format, differenceInDays } from "date-fns";
+import { formatPrize } from "@/lib/utils";
 
 const ChallengeDetail = () => {
   const { id } = useParams();
@@ -116,7 +117,7 @@ const ChallengeDetail = () => {
             {challenge.prize && (
               <Badge className="gap-1.5 px-3 py-1.5 text-xs bg-primary text-primary-foreground">
                 <Trophy className="w-3.5 h-3.5" />
-                ₦{Number(challenge.prize).toLocaleString()}
+                {formatPrize(challenge.prize)}
               </Badge>
             )}
           </div>
@@ -130,7 +131,7 @@ const ChallengeDetail = () => {
                   <Trophy className="w-4 h-4 text-primary" /> Rewards
                 </h3>
                 <p className="text-sm text-muted-foreground">
-                  💰 ₦{Number(challenge.prize).toLocaleString()} prize pool
+                  💰 {formatPrize(challenge.prize)} prize pool
                 </p>
               </div>
             )}
