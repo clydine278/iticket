@@ -81,6 +81,7 @@ const VerifyTicket = () => {
   const [markingUsed, setMarkingUsed] = useState(false);
   const [isStaff, setIsStaff] = useState(false);
   const [isAdmin, setIsAdmin] = useState(false);
+  const [isMod, setIsMod] = useState(false);
   const [access, setAccess] = useState<{ canManage: boolean; canAdmit: boolean; tooEarly: boolean; opensAt: string | null; role: string | null }>(
     { canManage: false, canAdmit: false, tooEarly: false, opensAt: null, role: null });
   const [flash, setFlash] = useState<Flash | null>(null);
@@ -100,6 +101,7 @@ const VerifyTicket = () => {
       // Organizers scan their own events; admins and moderators scan any event.
       setIsStaff(roles.includes("admin") || roles.includes("moderator") || user.user_metadata?.account_type === "organizer");
       setIsAdmin(roles.includes("admin"));
+      setIsMod(roles.includes("moderator"));
       setRolesChecked(true);
     });
   }, [user, authLoading]);
@@ -145,7 +147,13 @@ const VerifyTicket = () => {
         return;
       }
       setTicketData({ order: data.order, event: data.event, ticketType: data.ticketType, holder: data.holder });
-      setAccess({ canManage: !!data.can_manage, canAdmit: !!data.can_admit, tooEarly: !!data.too_early, opensAt: data.opens_at || null, role: data.role || null });
+      if ("can_manage" in data) {
+        setAccess({ canManage: !!data.can_manage, canAdmit: !!data.can_admit, tooEarly: !!data.too_early, opensAt: data.opens_at || null, role: data.role || null });
+      } else {
+        // Older server version without per-event rules: admins and moderators may admit.
+        const staff = isAdmin || isMod;
+        setAccess({ canManage: staff, canAdmit: staff, tooEarly: false, opensAt: null, role: isAdmin ? "admin" : isMod ? "moderator" : null });
+      }
       setStatus(data.status === "used" ? "used" : "valid");
       buzz(data.status === "used" ? [80, 60, 80] : 60);
       if (data.status === "used") showFlash({ tone: "bg-amber-500", icon: AlertTriangle, title: "Already used" }, false);
@@ -154,7 +162,7 @@ const VerifyTicket = () => {
       setStatus("invalid");
       showFlash({ tone: "bg-red-600", icon: XCircle, title: "Could not check" }, false);
     }
-  }, [showFlash]);
+  }, [showFlash, isAdmin, isMod]);
 
   // Auto-check a code that came in the link (from the ticket QR).
   useEffect(() => {
