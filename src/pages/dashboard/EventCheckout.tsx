@@ -36,7 +36,12 @@ const EventCheckout = () => {
         .single();
       if (data) {
         setEvent(data);
-        const types = data.ticket_types || [];
+        // Cheapest first (free tickets on top); same price keeps the order they were created in.
+        const types = [...(data.ticket_types || [])].sort(
+          (a: any, b: any) =>
+            Number(a.price || 0) - Number(b.price || 0) ||
+            String(a.created_at || "").localeCompare(String(b.created_at || "")),
+        );
         setTicketTypes(types);
         // Nothing is selected until the buyer picks tickets.
         const defaultQty: Record<string, number> = {};
