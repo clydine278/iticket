@@ -3,8 +3,17 @@ import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 import { 
   ShieldAlert, Mail, MapPin, Calendar, Phone, 
-  X, UserCog, Ban, AlertTriangle, Activity, Search
+  X, UserCog, Ban, AlertTriangle, Search, User, Mic2, Building2, Check, Loader2, RotateCcw
 } from "lucide-react";
+import { cn } from "@/lib/utils";
+
+export const ACCOUNT_TYPES = [
+  { id: "personal", label: "Personal", desc: "Buys tickets, joins challenges", icon: User, tone: "text-sky-500 bg-sky-500/10" },
+  { id: "artist", label: "Entertainer", desc: "Gets booked, pays entertainer fee", icon: Mic2, tone: "text-violet-500 bg-violet-500/10" },
+  { id: "organizer", label: "Organizer", desc: "Creates events, hires talent", icon: Building2, tone: "text-orange-500 bg-orange-500/10" },
+] as const;
+
+const typeMeta = (t?: string | null) => ACCOUNT_TYPES.find((a) => a.id === t) || ACCOUNT_TYPES[0];
 import { AdminProfile } from "@/pages/admin/AdminDashboard";
 
 interface AdminUserTableProps {
@@ -17,12 +26,51 @@ export const AdminUserTable = ({ profiles, compact = false, onRefresh }: AdminUs
   const [selectedUser, setSelectedUser] = useState<AdminProfile | null>(null);
   const [isProcessing, setIsProcessing] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState("");
+  const [typeFilter, setTypeFilter] = useState<string>("all");
+  const [pendingType, setPendingType] = useState<string>("personal");
+
+  const openUser = (p: AdminProfile) => {
+    setSelectedUser(p);
+    setPendingType(p.account_type || "personal");
+  };
+
+  const counts = useMemo(() => {
+    const c: Record<string, number> = { all: profiles.length };
+    profiles.forEach((p) => { const t = p.account_type || "personal"; c[t] = (c[t] || 0) + 1; });
+    return c;
+  }, [profiles]);
+
+  const changeAccountType = async () => {
+    if (!selectedUser || pendingType === (selectedUser.account_type || "personal")) return;
+    const name = selectedUser.full_name || selectedUser.username || "this user";
+    if (!window.confirm(`Change ${name} to a ${typeMeta(pendingType).label} account? Their dashboard and menu will change.`)) return;
+    setIsProcessing("set_account_type");
+    try {
+      const { data, error } = await supabase.functions.invoke("admin-actions", {
+        body: { action: "set_account_type", targetId: selectedUser.id, accountType: pendingType },
+      });
+      if (error) {
+        let msg = error.message;
+        try { msg = (await (error as any).context?.json())?.error || msg; } catch { /* keep default */ }
+        throw new Error(msg);
+      }
+      if (data?.error) throw new Error(data.error);
+      toast.success(`${name} is now a ${typeMeta(pendingType).label} account`);
+      setSelectedUser({ ...selectedUser, account_type: pendingType });
+      onRefresh();
+    } catch (err: any) {
+      toast.error(err.message || "Couldn't change the account type");
+    } finally {
+      setIsProcessing(null);
+    }
+  };
 
   const filteredProfiles = useMemo(() => {
-    if (!searchTerm.trim()) return profiles;
+    const byType = typeFilter === "all" ? profiles : profiles.filter((p) => (p.account_type || "personal") === typeFilter);
+    if (!searchTerm.trim()) return byType;
     
     const lowerSearch = searchTerm.toLowerCase();
-    return profiles.filter((profile) => {
+    return byType.filter((profile) => {
       return (
         profile.full_name?.toLowerCase().includes(lowerSearch) ||
         profile.username?.toLowerCase().includes(lowerSearch) ||
@@ -31,7 +79,7 @@ export const AdminUserTable = ({ profiles, compact = false, onRefresh }: AdminUs
         profile.id.toLowerCase().includes(lowerSearch)
       );
     });
-  }, [profiles, searchTerm]);
+  }, [profiles, searchTerm, typeFilter]);
 
   const handleAdminAction = async (action: string, confirmMessage: string, successMessage: string) => {
     if (!selectedUser) return;
@@ -88,11 +136,30 @@ export const AdminUserTable = ({ profiles, compact = false, onRefresh }: AdminUs
         </div>
       )}
 
+      {!compact && (
+        <div className="flex flex-wrap gap-2">
+          {[{ id: "all", label: "All users" }, ...ACCOUNT_TYPES].map((t) => (
+            <button
+              key={t.id}
+              onClick={() => setTypeFilter(t.id)}
+              className={cn(
+                "inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors",
+                typeFilter === t.id ? "border-primary bg-primary text-primary-foreground" : "border-border/60 text-muted-foreground hover:text-foreground",
+              )}
+            >
+              {t.label}
+              <span className={cn("rounded-full px-1.5 text-[10px]", typeFilter === t.id ? "bg-white/20" : "bg-muted")}>{counts[t.id] || 0}</span>
+            </button>
+          ))}
+        </div>
+      )}
+
       <div className="overflow-x-auto w-full border border-border/40 rounded-xl bg-background/50">
         <table className="w-full text-left border-collapse">
           <thead>
             <tr className="border-b border-border/50 text-sm text-muted-foreground bg-muted/20">
               <th className="py-3 px-4 font-medium">User</th>
+              <th className="py-3 px-4 font-medium">Type</th>
               {!compact && <th className="py-3 px-4 font-medium">Contact</th>}
               {!compact && <th className="py-3 px-4 font-medium">Location</th>}
               <th className="py-3 px-4 font-medium">Joined</th>
@@ -116,6 +183,14 @@ export const AdminUserTable = ({ profiles, compact = false, onRefresh }: AdminUs
                           <p className="text-xs text-muted-foreground font-mono mt-0.5">ID: {profile.id.substring(0, 8)}...</p>
                         </div>
                       </div>
+                    </td>
+
+                    <td className="py-3 px-4">
+                      {(() => { const m = typeMeta(profile.account_type); return (
+                        <span className={cn("inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium", m.tone)}>
+                          <m.icon className="h-3 w-3" /> {m.label}
+                        </span>
+                      ); })()}
                     </td>
 
                     {!compact && (
@@ -148,7 +223,7 @@ export const AdminUserTable = ({ profiles, compact = false, onRefresh }: AdminUs
 
                     <td className="py-3 px-4 text-right">
                       <button
-                        onClick={() => setSelectedUser(profile)}
+                        onClick={() => openUser(profile)}
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-foreground bg-muted hover:bg-muted/80 rounded-lg transition-colors border border-border/50 shadow-sm"
                       >
                         <UserCog className="w-3.5 h-3.5" /> Manage
@@ -159,7 +234,7 @@ export const AdminUserTable = ({ profiles, compact = false, onRefresh }: AdminUs
               })
             ) : (
               <tr>
-                <td colSpan={compact ? 3 : 5} className="py-12 text-center text-sm text-muted-foreground">
+                <td colSpan={compact ? 4 : 6} className="py-12 text-center text-sm text-muted-foreground">
                   No users found matching "{searchTerm}"
                 </td>
               </tr>
@@ -208,8 +283,8 @@ export const AdminUserTable = ({ profiles, compact = false, onRefresh }: AdminUs
                     </p>
                   </div>
                   <div className="p-3 rounded-xl bg-muted/40 border border-border/50">
-                    <div className="flex items-center gap-2 text-xs text-muted-foreground mb-1"><Activity className="w-3.5 h-3.5"/> Account Type</div>
-                    <p className="text-sm font-medium capitalize">{selectedUser.account_type || "Standard"}</p>
+                    <div className="flex items-center gap-2 text-xs text-muted-foreground mb-1"><Calendar className="w-3.5 h-3.5"/> Joined</div>
+                    <p className="text-sm font-medium">{new Date(selectedUser.created_at).toLocaleDateString()}</p>
                   </div>
                 </div>
               </div>
@@ -217,7 +292,50 @@ export const AdminUserTable = ({ profiles, compact = false, onRefresh }: AdminUs
               <hr className="border-border/50" />
 
               <div className="space-y-3">
-                <h4 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-2">Danger Zone / Roles</h4>
+                <div className="flex items-center justify-between">
+                  <h4 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider">Account type</h4>
+                  <span className="text-xs text-muted-foreground">Now: <b className="text-foreground">{typeMeta(selectedUser.account_type).label}</b></span>
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  {ACCOUNT_TYPES.map((t) => {
+                    const active = pendingType === t.id;
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => setPendingType(t.id)}
+                        className={cn(
+                          "relative flex items-center gap-3 rounded-xl border p-3 text-left transition-colors sm:flex-col sm:items-start",
+                          active ? "border-primary bg-primary/5 ring-1 ring-primary" : "border-border/60 hover:bg-muted/40",
+                        )}
+                      >
+                        <span className={cn("flex h-9 w-9 shrink-0 items-center justify-center rounded-lg", t.tone)}><t.icon className="h-4 w-4" /></span>
+                        <span className="min-w-0">
+                          <span className="block text-sm font-semibold">{t.label}</span>
+                          <span className="block text-[11px] leading-snug text-muted-foreground">{t.desc}</span>
+                        </span>
+                        {active && <Check className="absolute right-2 top-2 h-4 w-4 text-primary" />}
+                      </button>
+                    );
+                  })}
+                </div>
+                <button
+                  onClick={changeAccountType}
+                  disabled={isProcessing !== null || pendingType === (selectedUser.account_type || "personal")}
+                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-primary p-3 text-sm font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-40"
+                >
+                  {isProcessing === "set_account_type" ? <Loader2 className="h-4 w-4 animate-spin" /> : <UserCog className="h-4 w-4" />}
+                  {pendingType === (selectedUser.account_type || "personal") ? "Pick a different type to change it" : `Change to ${typeMeta(pendingType).label}`}
+                </button>
+                {pendingType === "artist" && (selectedUser.account_type || "personal") !== "artist" && (
+                  <p className="text-[11px] text-muted-foreground">They'll be asked to pay the entertainer fee before they show up in the talent list.</p>
+                )}
+              </div>
+
+              <hr className="border-border/50" />
+
+              <div className="space-y-3">
+                <h4 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-2">Roles & access</h4>
                 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <button
@@ -250,6 +368,22 @@ export const AdminUserTable = ({ profiles, compact = false, onRefresh }: AdminUs
                     className="flex items-center justify-center gap-2 w-full p-3 text-sm font-medium text-amber-600 bg-amber-50 hover:bg-amber-100 dark:bg-amber-500/10 dark:hover:bg-amber-500/20 rounded-xl transition-colors border border-amber-200 dark:border-amber-500/20 disabled:opacity-50"
                   >
                     {isProcessing === "suspend_user" ? <div className="w-4 h-4 rounded-full border-2 border-amber-600/30 border-t-amber-600 animate-spin" /> : <AlertTriangle className="w-4 h-4" />} Suspend User
+                  </button>
+
+                  <button
+                    onClick={() => handleAdminAction("reactivate_user", "Lift any suspension or ban on this user?", "User reactivated.")}
+                    disabled={isProcessing !== null}
+                    className="flex items-center justify-center gap-2 w-full p-3 text-sm font-medium text-emerald-600 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-500/10 dark:hover:bg-emerald-500/20 rounded-xl transition-colors border border-emerald-200 dark:border-emerald-500/20 disabled:opacity-50"
+                  >
+                    {isProcessing === "reactivate_user" ? <Loader2 className="w-4 h-4 animate-spin" /> : <RotateCcw className="w-4 h-4" />} Reactivate
+                  </button>
+
+                  <button
+                    onClick={() => handleAdminAction("revoke_mod", "Remove this user's MODERATOR role?", "Moderator role removed.")}
+                    disabled={isProcessing !== null}
+                    className="flex items-center justify-center gap-2 w-full p-3 text-sm font-medium text-slate-600 bg-slate-50 hover:bg-slate-100 dark:text-slate-300 dark:bg-slate-800/50 dark:hover:bg-slate-800 rounded-xl transition-colors border border-slate-200 dark:border-slate-700 disabled:opacity-50"
+                  >
+                    {isProcessing === "revoke_mod" ? <Loader2 className="w-4 h-4 animate-spin" /> : <X className="w-4 h-4" />} Remove Moderator
                   </button>
 
                   <button

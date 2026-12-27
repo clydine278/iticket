@@ -1,0 +1,20 @@
+{
+  "name": "iticket: Events, Entertainers & Challenges",
+  "short_name": "iticket",
+  "description": "Buy event tickets, book entertainers and join challenges.",
+  "start_url": "/dashboard",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#141414",
+  "theme_color": "#FF6A00",
+  "orientation": "portrait-primary",
+  "icons": [
+    { "src": "/pwa-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/pwa-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/pwa-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "My Tickets", "url": "/dashboard/tickets", "icons": [{ "src": "/pwa-192.png", "sizes": "192x192" }] },
+    { "name": "Browse Events", "url": "/dashboard/browse-events", "icons": [{ "src": "/pwa-192.png", "sizes": "192x192" }] }
+  ]
+}

@@ -1,308 +1,277 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
+import { motion } from "framer-motion";
+import { formatDistanceToNow } from "date-fns";
 import { useAuth } from "@/contexts/AuthContext";
 import { supabase } from "@/integrations/supabase/client";
 import DashboardLayout from "@/layouts/DashboardLayout";
-import { Card } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { 
-  Users, Video, ExternalLink, Clock, CheckCircle2, 
-  XCircle, Trophy, Eye, Heart, Loader2, Sparkles, Settings2
-} from "lucide-react";
-import { motion, AnimatePresence } from "framer-motion";
-import { toast } from "@/hooks/use-toast";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { cn } from "@/lib/utils";
+import { toast } from "sonner";
+import {
+  Trophy, Sparkles, CheckCircle2, XCircle, Clock, Loader2, PlayCircle, ExternalLink, Search, Inbox, Eye, Heart,
+  ChevronLeft, ChevronRight, Video,
+} from "lucide-react";
+
+const STATUS: Record<string, { label: string; tone: string; icon: typeof Trophy }> = {
+  pending: { label: "New", tone: "bg-amber-500/15 text-amber-500", icon: Clock },
+  in_review: { label: "Shortlisted", tone: "bg-sky-500/15 text-sky-500", icon: Sparkles },
+  approved: { label: "Approved", tone: "bg-emerald-500/15 text-emerald-500", icon: CheckCircle2 },
+  winner: { label: "Winner", tone: "bg-amber-500 text-white", icon: Trophy },
+  rejected: { label: "Rejected", tone: "bg-destructive/15 text-destructive", icon: XCircle },
+};
+const st = (s?: string | null) => STATUS[s || "pending"] || STATUS.pending;
+
+const youtubeId = (url: string) => url?.match(/(?:youtu\.be\/|youtube\.com\/(?:watch\?v=|embed\/|shorts\/|live\/))([\w-]{11})/)?.[1] || null;
+const hostOf = (url: string) => { try { return new URL(url).hostname.replace(/^www\./, ""); } catch { return "link"; } };
 
 const ChallengeSubmissions = () => {
   const { user } = useAuth();
+  const [params, setParams] = useSearchParams();
   const accountType = user?.user_metadata?.account_type || "personal";
   const isCreator = accountType === "artist" || accountType === "organizer";
 
   const [entries, setEntries] = useState<any[]>([]);
-  const [challenges, setChallenges] = useState<{id: string, title: string}[]>([]);
+  const [people, setPeople] = useState<Record<string, any>>({});
+  const [challenges, setChallenges] = useState<{ id: string; title: string }[]>([]);
   const [loading, setLoading] = useState(true);
-  const [filter, setFilter] = useState<string>("all");
-  
-  // Manage Modal State
-  const [managingEntry, setManagingEntry] = useState<any | null>(null);
-  const [processingStatus, setProcessingStatus] = useState<string | null>(null);
+  const [statusTab, setStatusTab] = useState<string>("all");
+  const [search, setSearch] = useState("");
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [rejectNote, setRejectNote] = useState("");
+  const challengeFilter = params.get("challenge") || "all";
 
   useEffect(() => {
-    const fetchSubmissions = async () => {
-      if (!user) return;
-      setLoading(true);
-
-      try {
-        if (isCreator) {
-          const { data: myChallenges } = await supabase.from("challenges").select("id, title").eq("creator_id", user.id);
-          if (!myChallenges || myChallenges.length === 0) return setLoading(false);
-
-          setChallenges(myChallenges);
-          const challengeIds = myChallenges.map(c => c.id);
-
-          const { data: myEntries, error } = await supabase
-            .from("challenge_entries")
-            .select("*, challenges(title, banner_url)")
-            .in("challenge_id", challengeIds)
-            .order("created_at", { ascending: false });
-
-          if (error) throw error;
-          setEntries(myEntries || []);
-        } else {
-          const { data } = await supabase
-            .from("challenge_entries")
-            .select("*, challenges(title, banner_url)")
-            .eq("user_id", user.id)
-            .order("created_at", { ascending: false });
-          setEntries(data || []);
+    if (!user) return;
+    (async () => {
+      let list: any[] = [];
+      if (isCreator) {
+        const { data: mine } = await supabase.from("challenges").select("id, title").eq("creator_id", user.id).order("created_at", { ascending: false });
+        setChallenges(mine || []);
+        if (mine?.length) {
+          const { data } = await supabase.from("challenge_entries").select("*, challenges(title, banner_url)")
+            .in("challenge_id", mine.map((c) => c.id)).order("created_at", { ascending: false });
+          list = data || [];
         }
-      } catch (err) {
-        console.error("Error fetching submissions:", err);
-      } finally {
-        setLoading(false);
+      } else {
+        const { data } = await supabase.from("challenge_entries").select("*, challenges(title, banner_url)").eq("user_id", user.id).order("created_at", { ascending: false });
+        list = data || [];
       }
-    };
-
-    fetchSubmissions();
+      setEntries(list);
+      const ids = [...new Set(list.map((e) => e.user_id))];
+      if (ids.length) {
+        const { data } = await supabase.from("profiles").select("id, full_name, username, avatar_url").in("id", ids);
+        setPeople(Object.fromEntries((data || []).map((p) => [p.id, p])));
+      }
+      setLoading(false);
+    })();
   }, [user, isCreator]);
 
-  // SMART STATUS UPDATE LOGIC (Enforces 1 Winner Rule)
-  const handleUpdateStatus = async (newStatus: string) => {
-    if (!managingEntry) return;
-    setProcessingStatus(newStatus);
+  const scoped = challengeFilter === "all" ? entries : entries.filter((e) => e.challenge_id === challengeFilter);
+  const counts = useMemo(() => {
+    const c: Record<string, number> = { all: scoped.length };
+    scoped.forEach((e) => { const k = e.status || "pending"; c[k] = (c[k] || 0) + 1; });
+    return c;
+  }, [scoped]);
+  const shown = scoped.filter((e) => {
+    if (statusTab !== "all" && (e.status || "pending") !== statusTab) return false;
+    if (search.trim()) {
+      const p = people[e.user_id];
+      const hay = `${p?.full_name || ""} ${p?.username || ""} ${e.challenges?.title || ""}`.toLowerCase();
+      if (!hay.includes(search.trim().toLowerCase())) return false;
+    }
+    return true;
+  });
 
+  const openIndex = shown.findIndex((e) => e.id === openId);
+  const open = openIndex >= 0 ? shown[openIndex] : null;
+  useEffect(() => { setRejectNote(open?.rejection_message || ""); }, [openId]);
+
+  const setStatus = async (status: string) => {
+    if (!open) return;
+    setBusy(status);
     try {
-      // THE HIGHLANDER RULE: Only one winner per challenge
-      if (newStatus === "winner") {
-        const existingWinner = entries.find(e => 
-          e.challenge_id === managingEntry.challenge_id && 
-          e.status === "winner" && 
-          e.id !== managingEntry.id
-        );
-
-        if (existingWinner) {
-          const confirmReplace = window.confirm("There is already a winner for this challenge! Do you want to replace them and make this entry the new winner?");
-          if (!confirmReplace) {
-            setProcessingStatus(null);
-            return;
-          }
-
-          // Demote the old winner in the database
-          const { error: demoteErr } = await supabase
-            .from("challenge_entries")
-            .update({ status: "approved" })
-            .eq("id", existingWinner.id)
-            .select(); // Select ensures it throws if RLS blocks it
-            
-          if (demoteErr) throw new Error("Failed to demote previous winner.");
-          
-          setEntries(prev => prev.map(e => e.id === existingWinner.id ? { ...e, status: "approved" } : e));
+      if (status === "winner") {
+        const prev = entries.find((e) => e.challenge_id === open.challenge_id && e.status === "winner" && e.id !== open.id);
+        if (prev) {
+          const { data, error } = await supabase.from("challenge_entries").update({ status: "approved" }).eq("id", prev.id).select("id");
+          if (error || !data?.length) throw new Error(error?.message || "Couldn't replace the previous winner.");
+          setEntries((list) => list.map((e) => (e.id === prev.id ? { ...e, status: "approved" } : e)));
         }
       }
-
-      // Update the current entry
-      const { data, error } = await supabase
-        .from("challenge_entries")
-        .update({ status: newStatus })
-        .eq("id", managingEntry.id)
-        .select(); // Select ensures it throws if RLS blocks it
-
+      const patch: { status: string; rejection_message?: string | null } = { status };
+      if (status === "rejected") patch.rejection_message = rejectNote.trim() || null;
+      const { data, error } = await supabase.from("challenge_entries").update(patch).eq("id", open.id).select("id");
       if (error) throw error;
-      if (!data || data.length === 0) throw new Error("Database blocked the update. Check Supabase RLS policies.");
-
-      toast({ 
-        title: "Status Updated", 
-        description: `Entry marked as ${newStatus.replace("_", " ")}`,
-      });
-      
-      // Update local state instantly
-      setEntries(prev => prev.map(e => e.id === managingEntry.id ? { ...e, status: newStatus } : e));
-      setManagingEntry(null); // Close modal
-
+      if (!data?.length) throw new Error("The database blocked this change. Run the latest SQL update in Supabase.");
+      setEntries((list) => list.map((e) => (e.id === open.id ? { ...e, ...patch } : e)));
+      toast.success(status === "winner" ? "Winner crowned 🏆" : `Marked as ${st(status).label.toLowerCase()}`);
     } catch (err: any) {
-      toast({ title: "Update Failed", description: err.message, variant: "destructive" });
+      toast.error(err.message);
     } finally {
-      setProcessingStatus(null);
+      setBusy(null);
     }
   };
 
-  const filteredEntries = filter === "all" ? entries : entries.filter(e => e.challenge_id === filter);
+  const go = (d: number) => { const n = shown[openIndex + d]; if (n) setOpenId(n.id); };
 
-  const getStatusBadge = (status: string) => {
-    switch (status) {
-      case "winner": return <Badge className="bg-yellow-500 text-white border-0"><Trophy className="w-3 h-3 mr-1" /> Winner</Badge>;
-      case "in_review": return <Badge className="bg-blue-500/10 text-blue-600 border-blue-500/20"><Sparkles className="w-3 h-3 mr-1" /> Shortlisted</Badge>;
-      case "approved": return <Badge className="bg-green-500/10 text-green-600 border-green-500/20"><CheckCircle2 className="w-3 h-3 mr-1" /> Approved</Badge>;
-      case "rejected": return <Badge className="bg-red-500/10 text-red-600 border-red-500/20"><XCircle className="w-3 h-3 mr-1" /> Rejected</Badge>;
-      default: return <Badge className="bg-amber-500/10 text-amber-600 border-amber-500/20"><Clock className="w-3 h-3 mr-1" /> Pending</Badge>;
-    }
-  };
+  const nameOf = (uid: string) => people[uid]?.full_name || (people[uid]?.username ? `@${people[uid].username}` : "Fan");
 
   return (
     <DashboardLayout>
-      <div className="max-w-6xl mx-auto space-y-8 pb-12">
-        
-        <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-border/40 pb-6">
-          <div>
-            <h1 className="text-3xl font-bold flex items-center gap-2 tracking-tight text-foreground">
-              {isCreator ? <Users className="w-7 h-7 text-primary" /> : <Trophy className="w-7 h-7 text-primary" />}
-              {isCreator ? "Submissions Manager" : "My Entries"}
-            </h1>
-            <p className="text-muted-foreground text-sm mt-1">
-              {isCreator ? "Review, shortlist, and select the winner for your challenges." : "Track the status of your challenge videos."}
-            </p>
-          </div>
+      <div className="mx-auto max-w-6xl space-y-6 pb-12">
+        <div>
+          <h1 className="font-display text-2xl font-bold sm:text-3xl">{isCreator ? "Submissions" : "My entries"}</h1>
+          <p className="mt-1 text-sm text-muted-foreground">{isCreator ? "Watch entries, shortlist the best and crown a winner." : "Every video you've sent in, and where it stands."}</p>
         </div>
 
-        {isCreator && !loading && challenges.length > 0 && (
-          <div className="flex gap-2 overflow-x-auto no-scrollbar pb-2">
-            <button onClick={() => setFilter("all")} className={`px-4 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition-all ${filter === "all" ? "bg-primary text-primary-foreground shadow-sm" : "bg-muted/50 text-muted-foreground hover:bg-muted"}`}>
-              All Submissions
-            </button>
-            {challenges.map(c => (
-              <button key={c.id} onClick={() => setFilter(c.id)} className={`px-4 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition-all ${filter === c.id ? "bg-primary text-primary-foreground shadow-sm" : "bg-muted/50 text-muted-foreground hover:bg-muted"}`}>
-                {c.title}
+        {isCreator && challenges.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2">
+            <Select value={challengeFilter} onValueChange={(v) => setParams(v === "all" ? {} : { challenge: v })}>
+              <SelectTrigger className="h-10 w-full rounded-xl sm:w-64"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All challenges</SelectItem>
+                {challenges.map((c) => <SelectItem key={c.id} value={c.id}>{c.title}</SelectItem>)}
+              </SelectContent>
+            </Select>
+            <div className="relative flex-1 sm:max-w-xs">
+              <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+              <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search by name" className="h-10 rounded-xl pl-9" />
+            </div>
+          </div>
+        )}
+
+        {!loading && scoped.length > 0 && (
+          <div className="flex gap-1 overflow-x-auto rounded-xl bg-muted/50 p-1 sm:w-fit">
+            {["all", "pending", "in_review", "approved", "winner", "rejected"].map((k) => (
+              <button key={k} onClick={() => setStatusTab(k)}
+                className={cn("flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium transition-colors", statusTab === k ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground")}>
+                {k === "all" ? "All" : st(k).label}
+                <span className={cn("rounded-full px-1.5 text-[10px]", statusTab === k ? "bg-primary/10 text-primary" : "bg-muted")}>{counts[k] || 0}</span>
               </button>
             ))}
           </div>
         )}
 
         {loading ? (
-          <div className="flex flex-col items-center justify-center py-20"><Loader2 className="w-8 h-8 animate-spin text-primary mb-4" /></div>
-        ) : filteredEntries.length === 0 ? (
-          <div className="text-center py-20 bg-muted/10 rounded-2xl border border-dashed border-border/50">
-            <Video className="w-10 h-10 text-muted-foreground/30 mx-auto mb-3" />
-            <h3 className="font-semibold text-lg">No entries found</h3>
-            <p className="text-muted-foreground text-sm mt-1">No videos match your current filter.</p>
+          <div className="grid grid-cols-2 gap-4 md:grid-cols-3 lg:grid-cols-4">{Array.from({ length: 8 }).map((_, i) => <div key={i} className="aspect-[4/5] animate-pulse rounded-2xl bg-muted/50" />)}</div>
+        ) : isCreator && challenges.length === 0 ? (
+          <div className="rounded-3xl border border-dashed border-border/60 px-6 py-14 text-center">
+            <Trophy className="mx-auto mb-3 h-10 w-10 text-muted-foreground/40" />
+            <p className="font-medium">No challenges yet</p>
+            <p className="mt-1 text-sm text-muted-foreground">Create a challenge to start receiving entries.</p>
+            <Button asChild className="mt-4 rounded-full"><Link to="/dashboard/create-challenge">Create challenge</Link></Button>
+          </div>
+        ) : shown.length === 0 ? (
+          <div className="rounded-3xl border border-dashed border-border/60 px-6 py-14 text-center">
+            <Inbox className="mx-auto mb-3 h-10 w-10 text-muted-foreground/40" />
+            <p className="font-medium">{entries.length ? "Nothing matches" : isCreator ? "No entries yet" : "You haven't entered a challenge yet"}</p>
+            {!isCreator && <Button asChild className="mt-4 rounded-full"><Link to="/dashboard/browse-challenges">Browse challenges</Link></Button>}
           </div>
         ) : (
-          <Card className="border-border/40 shadow-sm overflow-hidden bg-card/50">
-            <div className="divide-y divide-border/40">
-              <AnimatePresence mode="popLayout">
-                {filteredEntries.map((entry, i) => (
-                  <motion.div key={entry.id} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, scale: 0.95 }} transition={{ delay: i * 0.03 }} className="flex flex-col sm:flex-row items-start sm:items-center gap-4 p-4 hover:bg-muted/30 transition-colors">
-                    <div className="w-16 h-16 sm:w-12 sm:h-12 rounded-lg shrink-0 overflow-hidden bg-muted flex items-center justify-center border border-border/50">
-                      {entry.challenges?.banner_url ? <img src={entry.challenges.banner_url} alt="" className="w-full h-full object-cover" /> : <Video className="w-4 h-4 text-muted-foreground/40" />}
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-4 sm:gap-4">
+            {shown.map((e, i) => {
+              const s = st(e.status);
+              const yt = youtubeId(e.video_url);
+              const p = people[e.user_id];
+              return (
+                <motion.button key={e.id} initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: Math.min(i, 12) * 0.03 }}
+                  onClick={() => (isCreator ? setOpenId(e.id) : window.open(e.video_url, "_blank", "noopener"))}
+                  className={cn("group overflow-hidden rounded-2xl border bg-card text-left transition-all hover:-translate-y-0.5 hover:shadow-lg", e.status === "winner" ? "border-amber-500/60" : "border-border/60")}>
+                  <div className="relative aspect-[4/3] bg-muted">
+                    {yt ? <img src={`https://i.ytimg.com/vi/${yt}/hqdefault.jpg`} alt="" className="h-full w-full object-cover" loading="lazy" />
+                      : e.challenges?.banner_url ? <img src={e.challenges.banner_url} alt="" className="h-full w-full object-cover opacity-60" loading="lazy" />
+                      : <div className="h-full w-full bg-gradient-to-br from-primary/20 to-violet-500/10" />}
+                    <div className="absolute inset-0 flex items-center justify-center bg-black/20 transition-colors group-hover:bg-black/35">
+                      <PlayCircle className="h-10 w-10 text-white drop-shadow" />
                     </div>
-
-                    <div className="flex-1 min-w-0 space-y-1">
-                      <div className="flex items-center gap-2">
-                        <h4 className="font-semibold text-sm truncate">{entry.challenges?.title || "Challenge"}</h4>
-                        {getStatusBadge(entry.status)}
-                      </div>
-                      
-                      <div className="flex items-center gap-3 text-xs text-muted-foreground flex-wrap">
-                        {isCreator && <span className="font-mono bg-muted/50 px-1.5 py-0.5 rounded">User: {entry.user_id.substring(0, 6)}</span>}
-                        <span>{new Date(entry.created_at).toLocaleDateString()}</span>
-                        <span className="flex items-center gap-1"><Eye className="w-3 h-3" /> {entry.views || 0}</span>
-                        <span className="flex items-center gap-1"><Heart className="w-3 h-3" /> {entry.likes || 0}</span>
-                      </div>
+                    <span className={cn("absolute left-2 top-2 flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold", s.tone, !s.tone.startsWith("bg-amber-500 ") && "bg-background/90")}>
+                      <s.icon className="h-3 w-3" /> {s.label}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2.5 p-3">
+                    {p?.avatar_url ? <img src={p.avatar_url} alt="" className="h-8 w-8 rounded-full object-cover" /> :
+                      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary/10 text-xs font-bold text-primary">{nameOf(e.user_id).replace("@", "").slice(0, 1).toUpperCase()}</div>}
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-semibold">{isCreator ? nameOf(e.user_id) : e.challenges?.title}</p>
+                      <p className="truncate text-[11px] text-muted-foreground">{isCreator && challengeFilter === "all" ? e.challenges?.title : formatDistanceToNow(new Date(e.created_at), { addSuffix: true })}</p>
                     </div>
-
-                    <div className="flex items-center gap-3 w-full sm:w-auto pt-2 sm:pt-0 mt-2 sm:mt-0 border-t sm:border-0 border-border/40">
-                      <Button variant="outline" size="sm" className="h-8 text-xs shrink-0 bg-background" asChild>
-                        <a href={entry.video_url} target="_blank" rel="noopener noreferrer"><ExternalLink className="w-3.5 h-3.5 mr-1.5" /> Watch Video</a>
-                      </Button>
-                      
-                      {isCreator && (
-                        <Button size="sm" className="h-8 text-xs" onClick={() => setManagingEntry(entry)}>
-                          <Settings2 className="w-3.5 h-3.5 mr-1.5" /> Manage
-                        </Button>
-                      )}
-                    </div>
-                  </motion.div>
-                ))}
-              </AnimatePresence>
-            </div>
-          </Card>
+                  </div>
+                </motion.button>
+              );
+            })}
+          </div>
         )}
       </div>
 
-      {/* --- MANAGE ENTRY DIALOG --- */}
-      {/* UI Fix: Added max height and vertical scrolling to prevent spilling */}
-      <Dialog open={!!managingEntry} onOpenChange={(open) => !open && setManagingEntry(null)}>
-        <DialogContent className="sm:max-w-md max-h-[85vh] flex flex-col overflow-hidden p-6">
-          <DialogHeader className="shrink-0">
-            <DialogTitle>Manage Submission</DialogTitle>
-            <DialogDescription>Select an action for this video entry. This updates instantly.</DialogDescription>
-          </DialogHeader>
-
-          {managingEntry && (
-            <div className="flex-1 overflow-y-auto space-y-3 pt-4 pb-2 pr-2 no-scrollbar">
-              <div className="p-3 bg-muted/40 rounded-lg flex items-center justify-between border border-border/50 mb-4">
-                <span className="text-sm font-medium truncate flex-1">{managingEntry.video_url}</span>
-                <a href={managingEntry.video_url} target="_blank" rel="noopener noreferrer" className="text-primary hover:underline text-xs flex items-center shrink-0 ml-4">
-                  Open Link <ExternalLink className="w-3 h-3 ml-1" />
-                </a>
-              </div>
-
-              {/* ACTION CARDS */}
-              <button 
-                onClick={() => handleUpdateStatus("winner")}
-                disabled={processingStatus === "winner"}
-                className={`w-full text-left p-4 rounded-xl border transition-all ${managingEntry.status === "winner" ? "bg-yellow-500/10 border-yellow-500 text-yellow-700 dark:text-yellow-500" : "bg-card hover:bg-muted border-border/50"}`}
-              >
-                <div className="flex items-center gap-3">
-                  <div className={`p-2 rounded-lg ${managingEntry.status === "winner" ? "bg-yellow-500 text-white" : "bg-yellow-500/10 text-yellow-600"}`}>
-                    {processingStatus === "winner" ? <Loader2 className="w-5 h-5 animate-spin" /> : <Trophy className="w-5 h-5" />}
-                  </div>
-                  <div>
-                    <h4 className="font-semibold text-sm">Award Grand Prize</h4>
-                    <p className="text-xs opacity-80 mt-0.5">Mark as the sole winner. Replaces any existing winner.</p>
-                  </div>
+      {/* Review */}
+      <Dialog open={!!open} onOpenChange={(o) => !o && setOpenId(null)}>
+        <DialogContent className="max-h-[94vh] max-w-3xl overflow-y-auto p-0">
+          {open && (() => {
+            const yt = youtubeId(open.video_url);
+            const s = st(open.status);
+            return (
+              <>
+                <div className="aspect-video w-full bg-black">
+                  {yt ? (
+                    <iframe key={yt} src={`https://www.youtube-nocookie.com/embed/${yt}?autoplay=1`} title="Entry" className="h-full w-full" allow="autoplay; encrypted-media; picture-in-picture" allowFullScreen />
+                  ) : (
+                    <a href={open.video_url} target="_blank" rel="noopener noreferrer" className="flex h-full w-full flex-col items-center justify-center gap-3 text-white">
+                      <PlayCircle className="h-14 w-14" />
+                      <span className="flex items-center gap-1.5 text-sm">Watch on {hostOf(open.video_url)} <ExternalLink className="h-4 w-4" /></span>
+                    </a>
+                  )}
                 </div>
-              </button>
+                <div className="space-y-5 p-5">
+                  <DialogHeader className="space-y-1 text-left">
+                    <div className="flex items-center justify-between gap-3">
+                      <DialogTitle className="truncate">{nameOf(open.user_id)}</DialogTitle>
+                      <span className={cn("flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold", s.tone)}><s.icon className="h-3 w-3" /> {s.label}</span>
+                    </div>
+                    <DialogDescription className="flex flex-wrap gap-x-4 gap-y-1">
+                      <span>{open.challenges?.title}</span>
+                      <span>{formatDistanceToNow(new Date(open.created_at), { addSuffix: true })}</span>
+                      <span className="flex items-center gap-1"><Eye className="h-3 w-3" />{open.views || 0}</span>
+                      <span className="flex items-center gap-1"><Heart className="h-3 w-3" />{open.likes || 0}</span>
+                    </DialogDescription>
+                  </DialogHeader>
 
-              <button 
-                onClick={() => handleUpdateStatus("in_review")}
-                disabled={processingStatus === "in_review"}
-                className={`w-full text-left p-4 rounded-xl border transition-all ${managingEntry.status === "in_review" ? "bg-blue-500/10 border-blue-500 text-blue-700 dark:text-blue-400" : "bg-card hover:bg-muted border-border/50"}`}
-              >
-                <div className="flex items-center gap-3">
-                  <div className={`p-2 rounded-lg ${managingEntry.status === "in_review" ? "bg-blue-500 text-white" : "bg-blue-500/10 text-blue-600"}`}>
-                    {processingStatus === "in_review" ? <Loader2 className="w-5 h-5 animate-spin" /> : <Sparkles className="w-5 h-5" />}
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                    {[
+                      { k: "winner", label: "Crown winner", icon: Trophy, cls: "hover:border-amber-500 hover:bg-amber-500/10", on: "border-amber-500 bg-amber-500/15 text-amber-500" },
+                      { k: "in_review", label: "Shortlist", icon: Sparkles, cls: "hover:border-sky-500 hover:bg-sky-500/10", on: "border-sky-500 bg-sky-500/15 text-sky-500" },
+                      { k: "approved", label: "Approve", icon: CheckCircle2, cls: "hover:border-emerald-500 hover:bg-emerald-500/10", on: "border-emerald-500 bg-emerald-500/15 text-emerald-500" },
+                      { k: "rejected", label: "Reject", icon: XCircle, cls: "hover:border-destructive hover:bg-destructive/10", on: "border-destructive bg-destructive/15 text-destructive" },
+                    ].map((a) => (
+                      <button key={a.k} onClick={() => setStatus(a.k)} disabled={!!busy}
+                        className={cn("flex flex-col items-center gap-1.5 rounded-2xl border border-border/60 p-3 text-xs font-semibold transition-colors", open.status === a.k ? a.on : a.cls)}>
+                        {busy === a.k ? <Loader2 className="h-5 w-5 animate-spin" /> : <a.icon className="h-5 w-5" />} {a.label}
+                      </button>
+                    ))}
                   </div>
+
                   <div>
-                    <h4 className="font-semibold text-sm">Shortlist (In Review)</h4>
-                    <p className="text-xs opacity-80 mt-0.5">Mark this entry as a top contender for final review.</p>
+                    <label className="mb-1.5 block text-xs font-medium text-muted-foreground">Note if you reject (optional, the fan sees it)</label>
+                    <Textarea value={rejectNote} onChange={(e) => setRejectNote(e.target.value)} rows={2} placeholder="e.g. Great energy! The video was cut short though." />
                   </div>
-                </div>
-              </button>
 
-              <button 
-                onClick={() => handleUpdateStatus("approved")}
-                disabled={processingStatus === "approved"}
-                className={`w-full text-left p-4 rounded-xl border transition-all ${managingEntry.status === "approved" ? "bg-green-500/10 border-green-500 text-green-700 dark:text-green-500" : "bg-card hover:bg-muted border-border/50"}`}
-              >
-                <div className="flex items-center gap-3">
-                  <div className={`p-2 rounded-lg ${managingEntry.status === "approved" ? "bg-green-500 text-white" : "bg-green-500/10 text-green-600"}`}>
-                    {processingStatus === "approved" ? <Loader2 className="w-5 h-5 animate-spin" /> : <CheckCircle2 className="w-5 h-5" />}
+                  <div className="flex items-center justify-between border-t border-border/60 pt-4">
+                    <Button variant="ghost" size="sm" onClick={() => go(-1)} disabled={openIndex <= 0} className="gap-1"><ChevronLeft className="h-4 w-4" /> Previous</Button>
+                    <span className="text-xs text-muted-foreground">{openIndex + 1} of {shown.length}</span>
+                    <Button variant="ghost" size="sm" onClick={() => go(1)} disabled={openIndex >= shown.length - 1} className="gap-1">Next <ChevronRight className="h-4 w-4" /></Button>
                   </div>
-                  <div>
-                    <h4 className="font-semibold text-sm">Approve Submission</h4>
-                    <p className="text-xs opacity-80 mt-0.5">Accept the entry. It will remain in the public gallery.</p>
-                  </div>
+                  <a href={open.video_url} target="_blank" rel="noopener noreferrer" className="flex items-center justify-center gap-1.5 text-xs text-muted-foreground hover:text-foreground">
+                    <Video className="h-3.5 w-3.5" /> Open original video <ExternalLink className="h-3 w-3" />
+                  </a>
                 </div>
-              </button>
-
-              <button 
-                onClick={() => handleUpdateStatus("rejected")}
-                disabled={processingStatus === "rejected"}
-                className={`w-full text-left p-4 rounded-xl border transition-all ${managingEntry.status === "rejected" ? "bg-red-500/10 border-red-500 text-red-700 dark:text-red-500" : "bg-card hover:bg-muted border-border/50"}`}
-              >
-                <div className="flex items-center gap-3">
-                  <div className={`p-2 rounded-lg ${managingEntry.status === "rejected" ? "bg-red-500 text-white" : "bg-red-500/10 text-red-600"}`}>
-                    {processingStatus === "rejected" ? <Loader2 className="w-5 h-5 animate-spin" /> : <XCircle className="w-5 h-5" />}
-                  </div>
-                  <div>
-                    <h4 className="font-semibold text-sm">Reject Entry</h4>
-                    <p className="text-xs opacity-80 mt-0.5">Decline the submission. It will be hidden.</p>
-                  </div>
-                </div>
-              </button>
-
-            </div>
-          )}
+              </>
+            );
+          })()}
         </DialogContent>
       </Dialog>
     </DashboardLayout>

@@ -58,7 +58,7 @@ const CreateChallenge = () => {
         }
 
         // Format dates for the datetime-local input
-        const formatForInput = (isoString: string) => isoString ? new Date(isoString).toISOString().slice(0, 16) : "";
+        const formatForInput = (isoString: string) => isoString ? format(new Date(isoString), "yyyy-MM-dd'T'HH:mm") : "";
 
         setForm({
           title: data.title || "",
@@ -86,10 +86,19 @@ const CreateChallenge = () => {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user) return;
+    if (!form.title.trim()) { toast({ title: "Add a title", variant: "destructive" }); return; }
+    if (form.start_date && form.end_date && new Date(form.end_date) <= new Date(form.start_date)) {
+      toast({ title: "Check the dates", description: "The end date must be after the start date.", variant: "destructive" });
+      return;
+    }
+    if (!isEditing && form.end_date && new Date(form.end_date) < new Date()) {
+      toast({ title: "Check the dates", description: "The end date is already in the past.", variant: "destructive" });
+      return;
+    }
     setLoading(true);
 
     const payload = {
-      title: form.title,
+      title: form.title.trim(),
       description: form.description || null,
       rules: form.rules || null,
       prize: form.prize || null,
@@ -175,8 +184,8 @@ const CreateChallenge = () => {
           <form onSubmit={handleSubmit} className="lg:col-span-2 space-y-6">
             
             {/* General Info */}
-            <Card className="border-border/50 shadow-sm">
-              <CardHeader className="bg-muted/30 pb-4">
+            <Card className="rounded-3xl border-border/60 shadow-none">
+              <CardHeader className="pb-2">
                 <CardTitle className="text-lg">General Information</CardTitle>
                 <CardDescription>The core details of your challenge</CardDescription>
               </CardHeader>
@@ -197,8 +206,8 @@ const CreateChallenge = () => {
             </Card>
 
             {/* Media & Rewards */}
-            <Card className="border-border/50 shadow-sm">
-              <CardHeader className="bg-muted/30 pb-4">
+            <Card className="rounded-3xl border-border/60 shadow-none">
+              <CardHeader className="pb-2">
                 <CardTitle className="text-lg">Media & Rewards</CardTitle>
               </CardHeader>
               <CardContent className="space-y-5 pt-4">
@@ -225,14 +234,14 @@ const CreateChallenge = () => {
 
                 <div className="space-y-2">
                   <Label className="text-xs uppercase tracking-wider text-muted-foreground font-semibold">Grand Prize</Label>
-                  <Input value={form.prize} onChange={(e) => updateForm("prize", e.target.value)} placeholder="e.g. $500 Cash + VIP Tickets" className=" border-emerald-500/20   font-medium " />
+                  <Input value={form.prize} onChange={(e) => updateForm("prize", e.target.value)} placeholder="e.g. ₦100,000 + 2 VIP tickets" className="font-medium" />
                 </div>
               </CardContent>
             </Card>
 
             {/* Timeline */}
-            <Card className="border-border/50 shadow-sm">
-              <CardHeader className="bg-muted/30 pb-4">
+            <Card className="rounded-3xl border-border/60 shadow-none">
+              <CardHeader className="pb-2">
                 <CardTitle className="text-lg">Timeline</CardTitle>
               </CardHeader>
               <CardContent className="space-y-4 pt-4">
@@ -246,10 +255,27 @@ const CreateChallenge = () => {
                     <Input type="datetime-local" value={form.end_date} onChange={(e) => updateForm("end_date", e.target.value)} />
                   </div>
                 </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs text-muted-foreground">Quick length:</span>
+                  {[7, 14, 30].map((d) => (
+                    <button
+                      key={d}
+                      type="button"
+                      onClick={() => {
+                        const from = form.start_date ? new Date(form.start_date) : new Date();
+                        if (!form.start_date) updateForm("start_date", format(from, "yyyy-MM-dd'T'HH:mm"));
+                        updateForm("end_date", format(new Date(+from + d * 864e5), "yyyy-MM-dd'T'HH:mm"));
+                      }}
+                      className="rounded-full border border-border/60 px-3 py-1 text-xs font-medium text-muted-foreground transition-colors hover:border-primary/50 hover:text-primary"
+                    >
+                      {d} days
+                    </button>
+                  ))}
+                </div>
               </CardContent>
             </Card>
 
-            <Button type="submit" size="lg" className="w-full h-12 text-lg shadow-md" disabled={loading}>
+            <Button type="submit" size="lg" className="h-12 w-full rounded-xl text-base font-semibold" disabled={loading}>
               {loading ? (
                 <div className="flex items-center gap-2"><div className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin" /> Saving...</div>
               ) : isEditing ? (
@@ -267,7 +293,7 @@ const CreateChallenge = () => {
                 Live Preview
               </Label>
               
-              <Card className="overflow-hidden border-border/50 shadow-xl transition-all">
+              <Card className="overflow-hidden rounded-3xl border-border/60 shadow-xl transition-all">
                 {/* Image Area */}
                 <div className="relative w-full h-48 bg-muted flex items-center justify-center overflow-hidden">
                   {form.banner_url ? (

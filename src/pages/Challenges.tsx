@@ -10,6 +10,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import Navbar from "@/components/Navbar";
 import Footer from "@/components/Footer";
 import { supabase } from "@/integrations/supabase/client";
+import { verifyPayment } from "@/lib/payments";
 import { useAuth } from "@/contexts/AuthContext";
 import { toast } from "@/hooks/use-toast";
 import {
@@ -123,10 +124,11 @@ const Challenges = () => {
       toast({ title: "Verifying payment...", description: "Please wait while we confirm your transaction." });
       try {
         let found = false;
-        for (let i = 0; i < 4; i++) {
-          await new Promise((r) => setTimeout(r, 1500));
-          const { data } = await supabase.from("transactions").select("id").eq("reference_id", reference as any).maybeSingle();
-          if (data) { found = true; break; }
+        try {
+          await verifyPayment(reference);
+          found = true;
+        } catch (e: any) {
+          console.error("Payment verification:", e?.message);
         }
         if (found) {
           toast({ title: "Payment Successful! 🎉", description: "You can now upload your video." });

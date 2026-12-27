@@ -44,26 +44,31 @@ const Dashboard = () => {
 
   const displayName = user.user_metadata?.full_name || user.user_metadata?.username || user.email?.split("@")[0] || "User";
   const accountType: string = user.user_metadata?.account_type || "personal";
+  const hour = new Date().getHours();
+  const greeting = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
+  const todayLabel = new Date().toLocaleDateString("en-NG", { weekday: "long", day: "numeric", month: "long" });
   const roleLabel = accountType === "artist" ? "Entertainer Account" : accountType === "organizer" ? "Organizer Account" : "Personal Account";
 
   return (
     <DashboardLayout>
-      <motion.div variants={container} initial="hidden" animate="show" className="max-w-3xl mx-auto">
+      <motion.div variants={container} initial="hidden" animate="show" className="max-w-5xl mx-auto">
         {/* Welcome Header */}
         <motion.div
-          className="mb-6 flex items-start justify-between"
+          className="mb-6 flex flex-wrap items-center justify-between gap-3"
           variants={{ hidden: { opacity: 0, y: 20 }, show: { opacity: 1, y: 0 } }}
         >
           <div className="flex items-center gap-3">
-            <div className="w-11 h-11 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center shadow-lg">
-              <User className="w-5 h-5 text-primary-foreground" />
+            <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-primary to-orange-500 flex items-center justify-center shadow-lg shadow-primary/20 text-primary-foreground font-display font-bold text-lg">
+              {displayName.charAt(0).toUpperCase() || <User className="w-5 h-5" />}
             </div>
             <div>
-              <h1 className="font-display text-lg sm:text-xl font-bold leading-tight">
-                Hello, {displayName}
-              </h1>
-              <p className="text-xs text-muted-foreground mt-0.5">{roleLabel}</p>
+              <p className="text-xs text-muted-foreground">{greeting} 👋</p>
+              <h1 className="font-display text-xl sm:text-2xl font-bold leading-tight">{displayName}</h1>
             </div>
+          </div>
+          <div className="flex items-center gap-2 text-xs">
+            <span className="rounded-full border border-border/60 bg-muted/40 px-3 py-1 font-medium">{roleLabel}</span>
+            <span className="hidden sm:inline rounded-full border border-border/60 px-3 py-1 text-muted-foreground">{todayLabel}</span>
           </div>
         </motion.div>
 

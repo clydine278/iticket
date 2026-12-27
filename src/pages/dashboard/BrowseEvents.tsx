@@ -1,230 +1,264 @@
 import { useEffect, useState, useRef, useCallback } from "react";
 import { supabase } from "@/integrations/supabase/client";
-import { useNavigate } from "react-router-dom";
 import DashboardLayout from "@/layouts/DashboardLayout";
-import { Card, CardContent } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
-import { Calendar, MapPin, Search, Ticket, ArrowRight, Loader2 } from "lucide-react";
+import { Search, Ticket, Loader2, X, SlidersHorizontal, CalendarDays } from "lucide-react";
 import { motion } from "framer-motion";
-import { format } from "date-fns";
+import EventCard from "@/components/EventCard";
+import { Skeleton } from "@/components/ui/skeleton";
+import { cn } from "@/lib/utils";
 
 const EVENTS_PER_PAGE = 6;
 
+type When = "upcoming" | "week" | "month";
+const WHEN_OPTIONS: { id: When; label: string }[] = [
+  { id: "upcoming", label: "All upcoming" },
+  { id: "week", label: "This week" },
+  { id: "month", label: "This month" },
+];
+
 const BrowseEvents = () => {
-  const navigate = useNavigate();
   const [events, setEvents] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [fetchingMore, setFetchingMore] = useState(false);
   const [page, setPage] = useState(0);
   const [hasMore, setHasMore] = useState(true);
+  const [total, setTotal] = useState<number | null>(null);
   const [searchTerm, setSearchTerm] = useState("");
-  
-  // The element we will watch to trigger the next load
+  const [category, setCategory] = useState<string>("all");
+  const [when, setWhen] = useState<When>("upcoming");
+  const [categories, setCategories] = useState<string[]>([]);
   const observerTarget = useRef<HTMLDivElement>(null);
+  const requestId = useRef(0);
 
-  // 1. Fetch Events Logic (Handles both initial load and pagination)
-  const fetchEvents = async (pageNumber: number, search = searchTerm) => {
-    try {
+  // Category chips come from published, upcoming events.
+  useEffect(() => {
+    supabase
+      .from("events")
+      .select("category")
+      .eq("status", "published")
+      .gte("date", new Date().toISOString())
+      .then(({ data }) => {
+        const set = new Set((data || []).map((e: any) => (e.category || "").toLowerCase()).filter(Boolean));
+        setCategories(Array.from(set).sort());
+      });
+  }, []);
+
+  const fetchEvents = useCallback(
+    async (pageNumber: number) => {
+      const myRequest = ++requestId.current;
       if (pageNumber === 0) setLoading(true);
       else setFetchingMore(true);
 
-      const from = pageNumber * EVENTS_PER_PAGE;
-      const to = from + EVENTS_PER_PAGE - 1;
+      try {
+        const from = pageNumber * EVENTS_PER_PAGE;
+        const to = from + EVENTS_PER_PAGE - 1;
+        const now = new Date();
 
-      let query = supabase
-        .from("events")
-        .select("*", { count: "exact" })
-        .order("date", { ascending: true }) // Show upcoming events first
-        .range(from, to);
+        let query = supabase
+          .from("events")
+          .select("id, title, date, venue, city, category, banner_url, ticket_types(price, quantity, sold)", { count: "exact" })
+          .eq("status", "published")
+          .gte("date", now.toISOString())
+          .order("date", { ascending: true })
+          .range(from, to);
 
-      if (search) {
-        query = query.ilike("title", `%${search}%`);
-      }
+        if (when !== "upcoming") {
+          const end = new Date(now);
+          end.setDate(end.getDate() + (when === "week" ? 7 : 31));
+          query = query.lte("date", end.toISOString());
+        }
+        if (category !== "all") query = query.ilike("category", category);
+        const term = searchTerm.trim().replace(/[%_,()]/g, " ");
+        if (term) query = query.or(`title.ilike.%${term}%,venue.ilike.%${term}%,city.ilike.%${term}%`);
 
-      const { data, error, count } = await query;
+        const { data, error, count } = await query;
+        if (error) throw error;
+        if (myRequest !== requestId.current) return; // a newer search started
 
-      if (error) throw error;
-
-      if (data) {
-        setEvents((prev) => (pageNumber === 0 ? data : [...prev, ...data]));
-        
-        // Check if there are more events in the database than what we currently have
-        if (count !== null) {
-          setHasMore(from + data.length < count);
-        } else {
-          setHasMore(data.length === EVENTS_PER_PAGE);
+        setEvents((prev) => (pageNumber === 0 ? data || [] : [...prev, ...(data || [])]));
+        setTotal(count);
+        setHasMore(count !== null ? from + (data?.length || 0) < count : (data?.length || 0) === EVENTS_PER_PAGE);
+      } catch (err) {
+        console.error("Error fetching events:", err);
+      } finally {
+        if (myRequest === requestId.current) {
+          setLoading(false);
+          setFetchingMore(false);
         }
       }
-    } catch (err) {
-      console.error("Error fetching events:", err);
-    } finally {
-      setLoading(false);
-      setFetchingMore(false);
-    }
-  };
+    },
+    [searchTerm, category, when],
+  );
 
-  // 2. Initial Load & Search Trigger
+  // Reload from page 0 when filters change (debounced for typing).
   useEffect(() => {
-    // Reset to page 0 whenever the search term changes
     setPage(0);
     setHasMore(true);
-    
-    // Add a small debounce so it doesn't spam the DB while typing
-    const delayDebounceFn = setTimeout(() => {
-      fetchEvents(0, searchTerm);
-    }, 400);
+    const t = setTimeout(() => fetchEvents(0), 350);
+    return () => clearTimeout(t);
+  }, [fetchEvents]);
 
-    return () => clearTimeout(delayDebounceFn);
-  }, [searchTerm]);
-
-  // 3. Infinite Scroll Observer
+  // Infinite scroll
   useEffect(() => {
+    const el = observerTarget.current;
+    if (!el) return;
     const observer = new IntersectionObserver(
       (entries) => {
-        // If the target is visible, and we aren't currently loading, and there are more to load
         if (entries[0].isIntersecting && hasMore && !loading && !fetchingMore) {
-          const nextPage = page + 1;
-          setPage(nextPage);
-          fetchEvents(nextPage);
+          const next = page + 1;
+          setPage(next);
+          fetchEvents(next);
         }
       },
-      { threshold: 1.0 } // Trigger when the target is 100% visible
+      { rootMargin: "200px" },
     );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [hasMore, loading, fetchingMore, page, fetchEvents]);
 
-    if (observerTarget.current) {
-      observer.observe(observerTarget.current);
-    }
-
-    return () => {
-      if (observerTarget.current) {
-        observer.unobserve(observerTarget.current);
-      }
-    };
-  }, [hasMore, loading, fetchingMore, page, searchTerm]);
+  const clearFilters = () => {
+    setSearchTerm("");
+    setCategory("all");
+    setWhen("upcoming");
+  };
+  const filtersActive = searchTerm || category !== "all" || when !== "upcoming";
 
   return (
     <DashboardLayout>
-      <div className="max-w-5xl mx-auto space-y-8 pb-12">
-        
-        {/* Header & Search */}
-        <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
-          <div>
-            <h1 className="font-display text-3xl font-bold tracking-tight">Discover Events</h1>
-            <p className="text-muted-foreground mt-1">Find and book tickets to the best experiences.</p>
+      <div className="mx-auto max-w-6xl space-y-6 pb-12">
+        {/* Hero */}
+        <section className="relative overflow-hidden rounded-3xl border border-border/50 bg-gradient-to-br from-primary/15 via-background to-orange-500/10 p-5 sm:p-8">
+          <div className="pointer-events-none absolute -right-16 -top-16 h-56 w-56 rounded-full bg-primary/15 blur-3xl" />
+          <div className="relative space-y-4">
+            <div>
+              <p className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-primary">
+                <CalendarDays className="h-3.5 w-3.5" /> Discover
+              </p>
+              <h1 className="mt-1 font-display text-2xl font-bold tracking-tight sm:text-3xl">Find your next experience</h1>
+              <p className="mt-1 text-sm text-muted-foreground">Concerts, parties, conferences and more. Book in seconds.</p>
+            </div>
+
+            <div className="relative max-w-xl">
+              <Search className="absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+              <input
+                type="text"
+                placeholder="Search by event, venue or city…"
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                className="w-full rounded-2xl border border-border/60 bg-background/90 py-3 pl-11 pr-10 text-sm shadow-sm outline-none backdrop-blur transition-all focus:border-primary focus:ring-4 focus:ring-primary/10"
+              />
+              {searchTerm && (
+                <button
+                  onClick={() => setSearchTerm("")}
+                  aria-label="Clear search"
+                  className="absolute right-3 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-full bg-muted text-muted-foreground hover:text-foreground"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
           </div>
-          
-          <div className="relative w-full md:w-80">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-            <input
-              type="text"
-              placeholder="Search events..."
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              className="w-full pl-9 pr-4 py-2.5 bg-background border border-border/50 rounded-xl shadow-sm focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all outline-none text-sm"
-            />
+        </section>
+
+        {/* Filters */}
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1 scrollbar-none">
+            {["all", ...categories].map((c) => (
+              <button
+                key={c}
+                onClick={() => setCategory(c)}
+                className={cn(
+                  "shrink-0 rounded-full border px-3.5 py-1.5 text-xs font-medium capitalize transition-colors",
+                  category === c
+                    ? "border-primary bg-primary text-primary-foreground shadow-sm"
+                    : "border-border/60 bg-background text-muted-foreground hover:border-primary/40 hover:text-foreground",
+                )}
+              >
+                {c === "all" ? "All categories" : c}
+              </button>
+            ))}
+          </div>
+          <div className="flex shrink-0 items-center gap-1 rounded-full border border-border/60 bg-muted/40 p-1">
+            <SlidersHorizontal className="ml-2 h-3.5 w-3.5 text-muted-foreground" />
+            {WHEN_OPTIONS.map((w) => (
+              <button
+                key={w.id}
+                onClick={() => setWhen(w.id)}
+                className={cn(
+                  "rounded-full px-3 py-1 text-xs font-medium transition-colors",
+                  when === w.id ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                {w.label}
+              </button>
+            ))}
           </div>
         </div>
 
-        {/* Initial Loading State */}
+        <div className="flex items-center justify-between text-xs text-muted-foreground">
+          <span>{loading ? "Loading events…" : `${total ?? events.length} event${(total ?? events.length) === 1 ? "" : "s"} found`}</span>
+          {filtersActive && (
+            <button onClick={clearFilters} className="font-medium text-primary hover:underline">Clear filters</button>
+          )}
+        </div>
+
+        {/* Results */}
         {loading && page === 0 ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-            {[1, 2, 3, 4, 5, 6].map((i) => (
-              <div key={i} className="rounded-2xl border border-border/40 bg-muted/20 h-80 animate-pulse" />
+          <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
+            {Array.from({ length: 6 }).map((_, i) => (
+              <div key={i} className="space-y-3 rounded-2xl border border-border/40 p-0">
+                <Skeleton className="aspect-[16/9] rounded-t-2xl rounded-b-none" />
+                <div className="space-y-2 px-4 pb-4">
+                  <Skeleton className="h-4 w-3/4" />
+                  <Skeleton className="h-3 w-1/2" />
+                  <Skeleton className="h-3 w-2/3" />
+                </div>
+              </div>
             ))}
           </div>
         ) : events.length === 0 ? (
-          /* Empty State */
-          <div className="text-center py-20 bg-muted/20 rounded-2xl border border-dashed border-border/50">
-            <Ticket className="w-12 h-12 text-muted-foreground/30 mx-auto mb-3" />
-            <h3 className="font-semibold text-lg">No events found</h3>
-            <p className="text-muted-foreground text-sm mt-1">
-              {searchTerm ? `No results matching "${searchTerm}"` : "Check back later for new events."}
+          <div className="rounded-3xl border border-dashed border-border/60 bg-muted/20 py-20 text-center">
+            <Ticket className="mx-auto mb-3 h-12 w-12 text-muted-foreground/30" />
+            <h3 className="text-lg font-semibold">No events found</h3>
+            <p className="mt-1 text-sm text-muted-foreground">
+              {filtersActive ? "Try a different search or clear the filters." : "Check back soon for new events."}
             </p>
+            {filtersActive && (
+              <button onClick={clearFilters} className="mt-4 rounded-full bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground">
+                Clear filters
+              </button>
+            )}
           </div>
         ) : (
-          /* Event Grid */
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+          <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
             {events.map((event, index) => (
               <motion.div
                 key={event.id}
-                initial={{ opacity: 0, y: 20 }}
+                initial={{ opacity: 0, y: 16 }}
                 animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.3, delay: index % 6 * 0.05 }} // Staggered animation per batch
+                transition={{ duration: 0.3, delay: (index % EVENTS_PER_PAGE) * 0.05 }}
+                className="h-full"
               >
-              <Card 
-                  className="overflow-hidden cursor-pointer group hover:shadow-lg hover:border-primary/20 transition-all duration-300 h-full flex flex-col"
-                  // 👇 UPDATE THIS LINE: Change the URL to match your EventCheckout route
-                  onClick={() => navigate(`/dashboard/event/${event.id}`)}
-                >
-                  {/* Event Image */}
-                  <div className="relative h-48 overflow-hidden bg-muted">
-                    {event.banner_url ? (
-                      <img
-                        src={event.banner_url}
-                        alt={event.title}
-                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-                      />
-                    ) : (
-                      <div className="w-full h-full bg-gradient-to-br from-primary/20 to-primary/5 flex items-center justify-center">
-                        <Ticket className="w-8 h-8 text-primary/30" />
-                      </div>
-                    )}
-                    <div className="absolute top-3 left-3 flex gap-2">
-                      <Badge className="bg-background/90 backdrop-blur text-foreground border-none shadow-sm">
-                        {event.category || "General"}
-                      </Badge>
-                    </div>
-                  </div>
-
-                  {/* Event Details */}
-                  <CardContent className="p-5 flex flex-col flex-1">
-                    <h3 className="font-bold text-lg mb-2 line-clamp-1 group-hover:text-primary transition-colors">
-                      {event.title}
-                    </h3>
-                    
-                    <div className="space-y-2 mt-auto mb-4">
-                      <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                        <Calendar className="w-4 h-4 text-primary/70 shrink-0" />
-                        <span className="truncate">
-                          {format(new Date(event.date), "MMM d, yyyy · h:mm a")}
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                        <MapPin className="w-4 h-4 text-primary/70 shrink-0" />
-                        <span className="truncate">
-                          {event.venue}{event.city ? `, ${event.city}` : ""}
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="mt-auto pt-4 border-t border-border/50 flex items-center justify-between">
-                      <span className="text-sm font-medium text-primary flex items-center gap-1 group-hover:underline underline-offset-4">
-                        Get Tickets <ArrowRight className="w-4 h-4 transition-transform group-hover:translate-x-1" />
-                      </span>
-                    </div>
-                  </CardContent>
-                </Card>
+                <EventCard event={event} className="h-full" />
               </motion.div>
             ))}
           </div>
         )}
 
-        {/* 4. The Infinite Scroll Trigger Element */}
-        <div 
-          ref={observerTarget} 
-          className="w-full py-8 flex justify-center items-center"
-        >
-          {fetchingMore && (
-            <div className="flex items-center gap-2 text-muted-foreground bg-muted/50 px-4 py-2 rounded-full text-sm font-medium animate-pulse">
-              <Loader2 className="w-4 h-4 animate-spin" />
-              Loading more events...
-            </div>
-          )}
-          {!hasMore && events.length > 0 && (
-            <p className="text-sm text-muted-foreground">You've reached the end!</p>
+        {/* Fixed-height footer so the page never jumps when the loader shows or hides. */}
+        <div ref={observerTarget} className="relative mt-2 h-14 w-full" aria-live="polite">
+          <div
+            className={cn(
+              "pointer-events-none absolute inset-0 flex items-center justify-center gap-2 text-xs text-muted-foreground transition-opacity duration-200",
+              fetchingMore ? "opacity-100" : "opacity-0",
+            )}
+          >
+            <Loader2 className="h-3.5 w-3.5 animate-spin" /> Loading more events…
+          </div>
+          {!hasMore && !fetchingMore && events.length > EVENTS_PER_PAGE && (
+            <p className="absolute inset-0 flex items-center justify-center text-xs text-muted-foreground">You've seen all events</p>
           )}
         </div>
-
       </div>
     </DashboardLayout>
   );

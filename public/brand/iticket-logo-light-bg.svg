@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 136 40" width="544" height="160">
+  <style>@import url('https://fonts.googleapis.com/css2?family=Poppins:wght@800&amp;display=swap'); text{font-family:'Poppins',Arial,sans-serif;font-weight:800;font-size:27px;letter-spacing:-0.6px}</style>
+  <defs>
+    <linearGradient id="g" x1="4" y1="4" x2="36" y2="36" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FF8A3D"/><stop offset="0.55" stop-color="#FF6A00"/><stop offset="1" stop-color="#C2410C"/>
+    </linearGradient>
+    <mask id="m">
+      <rect width="40" height="40" fill="white"/>
+      <circle cx="4" cy="20" r="4" fill="black"/><circle cx="36" cy="20" r="4" fill="black"/>
+      <rect x="26.4" y="9" width="1.6" height="2" rx="0.8" fill="black"/><rect x="26.4" y="13" width="1.6" height="2" rx="0.8" fill="black"/>
+      <rect x="26.4" y="25" width="1.6" height="2" rx="0.8" fill="black"/><rect x="26.4" y="29" width="1.6" height="2" rx="0.8" fill="black"/>
+      <circle cx="16" cy="12.5" r="2.6" fill="black"/><rect x="13.6" y="17" width="4.8" height="12" rx="2.4" fill="black"/>
+    </mask>
+  </defs>
+  <rect x="2" y="6" width="36" height="28" rx="7" fill="url(#g)" mask="url(#m)" transform="rotate(-8 20 20)"/>
+  <text x="46" y="29.5"><tspan fill="#111111">i</tspan><tspan fill="#FF6A00">ticket</tspan></text>
+</svg>

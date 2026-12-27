@@ -9,7 +9,11 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, Di
 import { motion, AnimatePresence } from "framer-motion";
 import DashboardLayout from "@/layouts/DashboardLayout";
 import { supabase } from "@/integrations/supabase/client";
+import { verifyPayment } from "@/lib/payments";
 import { useAuth } from "@/contexts/AuthContext";
+import EventBanner from "@/components/EventBanner";
+import { formatPrize, cn } from "@/lib/utils";
+import { differenceInCalendarDays, format } from "date-fns";
 import { toast } from "@/hooks/use-toast";
 import {
   Trophy, Music, Users, Search, Upload, CreditCard,
@@ -30,6 +34,8 @@ interface Challenge {
   challenge_entries: { id: string; status: string; video_url: string | null; user_id?: string }[];
   entry_fee: number;
   prize_pool: number;
+  prize?: string | number | null;
+  end_date?: string | null;
 }
 
 const containerVariants = {
@@ -50,13 +56,14 @@ const BrowseChallenges = () => {
   const [userPayments, setUserPayments] = useState<Set<string>>(new Set());
   const [userEntries, setUserEntries] = useState<Map<string, { status: string; video_url: string | null }>>(new Map());
   const [globalEntryFee, setGlobalEntryFee] = useState<number>(0);
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = useState(() => searchParams.get("q") || "");
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [videoUrl, setVideoUrl] = useState("");
   const [selectedChallenge, setSelectedChallenge] = useState<Challenge | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [processingPayment, setProcessingPayment] = useState(false);
+  const [tab, setTab] = useState<"all" | "joined">("all");
 
   const fetchData = useCallback(async () => {
     setLoading(true);
@@ -72,7 +79,7 @@ const BrowseChallenges = () => {
       const { data: challs, error } = await supabase
         .from("challenges")
         .select(`
-          id, title, description, banner_url, song_title, song_url, rules, status, created_at, creator_id,
+          id, title, description, banner_url, song_title, song_url, rules, status, created_at, creator_id, prize, end_date,
           challenge_entries(id, status, video_url, user_id)
         `)
         .eq("status", "active")
@@ -97,7 +104,17 @@ const BrowseChallenges = () => {
           .select("challenge_id, status, video_url")
           .eq("user_id", user.id);
 
-        setUserPayments(new Set((userEntriesData || []).map((e: any) => e.challenge_id)));
+        // Paid entry fees (recorded by the server) also unlock the upload step.
+        const { data: paidIntents } = await supabase
+          .from("payment_intents" as any)
+          .select("target_id")
+          .eq("user_id", user.id)
+          .eq("kind", "challenge_entry")
+          .eq("status", "paid");
+        setUserPayments(new Set([
+          ...(userEntriesData || []).map((e: any) => e.challenge_id),
+          ...((paidIntents as any[]) || []).map((p) => p.target_id),
+        ]));
         const entriesMap = new Map();
         (userEntriesData || []).forEach((e: any) => entriesMap.set(e.challenge_id, { status: e.status, video_url: e.video_url }));
         setUserEntries(entriesMap);
@@ -121,10 +138,11 @@ const BrowseChallenges = () => {
       toast({ title: "Verifying payment...", description: "Please wait while we confirm your transaction." });
       try {
         let found = false;
-        for (let i = 0; i < 4; i++) {
-          await new Promise((r) => setTimeout(r, 1500));
-          const { data } = await supabase.from("transactions").select("id").eq("reference_id", reference as any).maybeSingle();
-          if (data) { found = true; break; }
+        try {
+          await verifyPayment(reference);
+          found = true;
+        } catch (e: any) {
+          console.error("Payment verification:", e?.message);
         }
         if (found) {
           toast({ title: "Payment Successful! 🎉", description: "You can now upload your video." });
@@ -201,192 +219,220 @@ const BrowseChallenges = () => {
     }
   };
 
-  const filtered = challenges.filter(
-    (c) =>
-      c.title?.toLowerCase().includes(search.toLowerCase()) ||
-      c.description?.toLowerCase().includes(search.toLowerCase())
-  );
+  const filtered = challenges.filter((c) => {
+    if (tab === "joined" && !userEntries.has(c.id)) return false;
+    const q = search.toLowerCase();
+    return c.title?.toLowerCase().includes(q) || c.description?.toLowerCase().includes(q);
+  });
+
+  const deadline = (c: Challenge) => {
+    if (!c.end_date) return null;
+    const d = differenceInCalendarDays(new Date(c.end_date), new Date());
+    if (d < 0) return { text: "Closed", urgent: true };
+    if (d === 0) return { text: "Ends today", urgent: true };
+    if (d <= 3) return { text: `${d} day${d > 1 ? "s" : ""} left`, urgent: true };
+    return { text: `Ends ${format(new Date(c.end_date), "d MMM")}`, urgent: false };
+  };
+
+  const openSubmit = (c: Challenge) => { setSelectedChallenge(c); setDialogOpen(true); };
 
   return (
     <DashboardLayout>
-      <div className="min-h-screen bg-background">
-        <div className="border-b border-border/40 bg-card/30 backdrop-blur-sm">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-            <motion.div initial={{ opacity: 0, y: -20 }} animate={{ opacity: 1, y: 0 }} className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-              <div>
-                <h1 className="text-3xl font-bold tracking-tight text-foreground">Challenges</h1>
-                <p className="text-muted-foreground mt-1">
-                  {globalEntryFee === 0 ? "Free to join • Win amazing prizes" : "Stand a chance to win amazing prizes"}
-                </p>
-              </div>
-            </motion.div>
-
-            <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.1 }} className="mt-6 max-w-md">
-              <div className="relative">
-                <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-                <Input
-                  placeholder="Search challenges..."
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  className="pl-10 bg-background/50 border-border/50 focus:border-primary/50"
-                />
-              </div>
-            </motion.div>
-          </div>
-        </div>
-
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-          {loading || processingPayment ? (
-            <div className="flex flex-col items-center justify-center py-20">
-              <div className="relative w-10 h-10">
-                <div className="absolute inset-0 rounded-full border-2 border-primary/20 border-t-primary animate-spin" />
-              </div>
-              <p className="text-sm text-muted-foreground mt-4">
-                {processingPayment ? "Verifying payment..." : "Loading challenges..."}
+      <div className="mx-auto max-w-6xl space-y-6 pb-12">
+        {/* Header */}
+        <section className="relative overflow-hidden rounded-3xl border border-border/50 bg-gradient-to-br from-emerald-500/10 via-background to-primary/10 p-5 sm:p-8">
+          <div className="pointer-events-none absolute -right-16 -top-16 h-56 w-56 rounded-full bg-primary/15 blur-3xl" />
+          <div className="relative grid gap-5 md:grid-cols-[1fr_auto] md:items-end">
+            <div>
+              <p className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-primary">
+                <Trophy className="h-3.5 w-3.5" /> Challenges
+              </p>
+              <h1 className="mt-1 font-display text-2xl font-bold tracking-tight sm:text-3xl">Show your talent. Win prizes.</h1>
+              <p className="mt-1 text-sm text-muted-foreground">
+                {globalEntryFee === 0 ? "Free to enter." : `Entry fee ₦${globalEntryFee.toLocaleString()}.`} Post your video, submit the link, and the judges pick the winner.
               </p>
             </div>
-          ) : (
-            <motion.div variants={containerVariants} initial="hidden" animate="visible" className="grid gap-6 md:grid-cols-2 lg:grid-cols-3">
-              <AnimatePresence mode="popLayout">
-                {filtered.map((challenge) => {
-                  const userStatus = userEntries.get(challenge.id);
-                  const isFree = globalEntryFee === 0;
-                  const hasPaid = userPayments.has(challenge.id) || isFree;
+            <div className="flex gap-3 text-center">
+              <div className="rounded-2xl border border-border/50 bg-background/70 px-4 py-2.5 backdrop-blur">
+                <p className="font-display text-xl font-bold">{challenges.length}</p>
+                <p className="text-[11px] text-muted-foreground">Live</p>
+              </div>
+              <div className="rounded-2xl border border-border/50 bg-background/70 px-4 py-2.5 backdrop-blur">
+                <p className="font-display text-xl font-bold">{userEntries.size}</p>
+                <p className="text-[11px] text-muted-foreground">You joined</p>
+              </div>
+            </div>
+          </div>
 
-                  let buttonState: "pay" | "upload" | "pending" | "joined" = "pay";
-                  if (userStatus) {
-                    if (userStatus.status === "pending_approval") buttonState = "pending";
-                    else if (userStatus.status === "approved") buttonState = "joined";
-                    else buttonState = "upload";
-                  } else if (hasPaid) {
-                    buttonState = "upload";
-                  }
+          <div className="relative mt-5 flex flex-col gap-3 sm:flex-row">
+            <div className="relative flex-1 sm:max-w-md">
+              <Search className="absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                placeholder="Search challenges…"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                className="h-11 rounded-xl bg-background/90 pl-10"
+              />
+            </div>
+            <div className="flex gap-1 self-start rounded-xl border border-border/50 bg-background/70 p-1">
+              {(["all", "joined"] as const).map((t) => (
+                <button
+                  key={t}
+                  onClick={() => setTab(t)}
+                  className={cn(
+                    "rounded-lg px-4 py-2 text-xs font-medium transition-colors",
+                    tab === t ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {t === "all" ? "All challenges" : "Joined"}
+                </button>
+              ))}
+            </div>
+          </div>
+        </section>
 
-                  return (
-                    <motion.div key={challenge.id} variants={cardVariants} layout>
-                      <Card className="group overflow-hidden bg-card border-border/40 hover:border-primary/30 hover:shadow-lg transition-all duration-300">
-                        <div className="relative aspect-[16/10] overflow-hidden bg-muted">
-                          {challenge.banner_url ? (
-                            <img src={challenge.banner_url} alt={challenge.title} className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105" />
-                          ) : (
-                            <div className="w-full h-full bg-gradient-to-br from-primary/10 to-accent/10 flex items-center justify-center">
-                              <Trophy className="w-12 h-12 text-primary/30" />
-                            </div>
-                          )}
-                          <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent" />
-                          <div className="absolute top-3 left-3 flex gap-2">
-                            <Badge className="bg-orange-500 hover:bg-orange-500 text-white border-0 backdrop-blur-sm text-xs shadow-lg">
-                              <Trophy className="w-3 h-3 mr-1" /> ₦{Number(challenge.prize_pool).toLocaleString()}
-                            </Badge>
-                          </div>
+        {loading || processingPayment ? (
+          <div className="flex flex-col items-center justify-center py-20">
+            <Loader2 className="h-8 w-8 animate-spin text-primary" />
+            <p className="mt-3 text-sm text-muted-foreground">{processingPayment ? "Confirming your payment…" : "Loading challenges…"}</p>
+          </div>
+        ) : filtered.length === 0 ? (
+          <div className="rounded-3xl border border-dashed border-border/60 py-20 text-center">
+            <Trophy className="mx-auto mb-3 h-12 w-12 text-muted-foreground/30" />
+            <h3 className="font-semibold">{tab === "joined" ? "You haven't joined any challenge yet" : "No challenges found"}</h3>
+            <p className="mt-1 text-sm text-muted-foreground">{tab === "joined" ? "Pick one from All challenges to get started." : "Try a different search."}</p>
+          </div>
+        ) : (
+          <motion.div variants={containerVariants} initial="hidden" animate="visible" className="grid gap-5 sm:grid-cols-2 xl:grid-cols-3">
+            <AnimatePresence mode="popLayout">
+              {filtered.map((challenge) => {
+                const userStatus = userEntries.get(challenge.id);
+                const isFree = globalEntryFee === 0;
+                const hasPaid = userPayments.has(challenge.id) || isFree;
+                const prize = formatPrize(challenge.prize as any);
+                const dl = deadline(challenge);
+                const closed = dl?.text === "Closed";
 
-                          {hasPaid && !isFree && !userStatus && (
-                            <div className="absolute top-3 right-3">
-                              <Badge className="bg-emerald-500/90 text-white border-0"><CheckCircle2 className="w-3 h-3 mr-1" />Paid</Badge>
-                            </div>
-                          )}
+                let state: "pay" | "upload" | "pending" | "joined" | "rejected" = "pay";
+                if (userStatus) {
+                  state = userStatus.status === "pending_approval" ? "pending"
+                    : userStatus.status === "approved" || userStatus.status === "winner" ? "joined"
+                    : userStatus.status === "rejected" ? "rejected" : "joined";
+                } else if (hasPaid) state = "upload";
 
-                          {userStatus && (
-                            <div className="absolute top-3 right-3">
-                              {userStatus.status === "pending_approval" ? (
-                                <Badge className="bg-amber-500/90 text-white border-0"><Clock className="w-3 h-3 mr-1" />Pending</Badge>
-                              ) : userStatus.status === "approved" ? (
-                                <Badge className="bg-green-500/90 text-white border-0"><CheckCircle2 className="w-3 h-3 mr-1" />Approved</Badge>
-                              ) : null}
-                            </div>
-                          )}
+                return (
+                  <motion.div key={challenge.id} variants={cardVariants} layout className="h-full">
+                    <div className="group flex h-full flex-col overflow-hidden rounded-2xl border border-border/50 bg-card transition-all duration-300 hover:-translate-y-1 hover:border-primary/30 hover:shadow-xl">
+                      <div className="relative">
+                        <EventBanner src={challenge.banner_url} alt={challenge.title} className="aspect-[4/3] w-full" />
+                        {prize && (
+                          <span className="absolute left-3 top-3 z-[2] inline-flex items-center gap-1 rounded-full bg-primary px-2.5 py-1 text-xs font-bold text-primary-foreground shadow-lg">
+                            <Trophy className="h-3 w-3" /> {prize}
+                          </span>
+                        )}
+                        {userStatus && (
+                          <span className={cn(
+                            "absolute right-3 top-3 z-[2] inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold text-white shadow-lg",
+                            state === "pending" ? "bg-amber-500" : state === "rejected" ? "bg-destructive" : "bg-emerald-600",
+                          )}>
+                            {state === "pending" ? <Clock className="h-3 w-3" /> : <CheckCircle2 className="h-3 w-3" />}
+                            {state === "pending" ? "In review" : state === "rejected" ? "Not approved" : "Entered"}
+                          </span>
+                        )}
+                        {!userStatus && hasPaid && !isFree && (
+                          <span className="absolute right-3 top-3 z-[2] inline-flex items-center gap-1 rounded-full bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white shadow-lg">
+                            <CheckCircle2 className="h-3 w-3" /> Paid
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex flex-1 flex-col p-4">
+                        <h3 className="line-clamp-1 font-display font-semibold transition-colors group-hover:text-primary">{challenge.title}</h3>
+                        <p className="mt-1 line-clamp-2 text-sm text-muted-foreground">
+                          {challenge.description || "Join this challenge to showcase your talent!"}
+                        </p>
+                        <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                          <span className="flex items-center gap-1"><Users className="h-3.5 w-3.5" />{challenge.challenge_entries?.length || 0} entries</span>
+                          {challenge.song_title && <span className="flex items-center gap-1 truncate"><Music className="h-3.5 w-3.5" />{challenge.song_title}</span>}
+                          {dl && <span className={cn("flex items-center gap-1", dl.urgent && "font-medium text-destructive")}><Clock className="h-3.5 w-3.5" />{dl.text}</span>}
                         </div>
 
-                        <CardContent className="p-5">
-                          <h3 className="font-semibold text-lg mb-2 line-clamp-1 group-hover:text-primary transition-colors">{challenge.title}</h3>
-                          <p className="text-sm text-muted-foreground line-clamp-2 mb-4">
-                            {challenge.description || "Join this challenge to showcase your talent!"}
-                          </p>
-                          <div className="flex items-center gap-4 text-xs text-muted-foreground mb-4">
-                            <span className="flex items-center gap-1.5"><Music className="w-3.5 h-3.5" />{challenge.song_title || "Original"}</span>
-                            <span className="flex items-center gap-1.5"><Users className="w-3.5 h-3.5" />{challenge.challenge_entries?.length || 0}</span>
-                          </div>
-
-                          {buttonState === "joined" ? (
-                            <Button variant="outline" className="w-full h-10 border-green-500/30 text-green-600 bg-green-500/5" disabled>
-                              <CheckCircle2 className="w-4 h-4 mr-2" />Joined
+                        <div className="mt-auto pt-4">
+                          {state === "joined" ? (
+                            <Button variant="outline" className="h-10 w-full border-emerald-500/30 bg-emerald-500/5 text-emerald-600" disabled>
+                              <CheckCircle2 className="mr-2 h-4 w-4" /> You're in
                             </Button>
-                          ) : buttonState === "pending" ? (
-                            <Button variant="outline" className="w-full h-10 border-amber-500/30 text-amber-600 bg-amber-500/5" disabled>
-                              <Clock className="w-4 h-4 mr-2" />Awaiting Approval
+                          ) : state === "pending" ? (
+                            <Button variant="outline" className="h-10 w-full border-amber-500/30 bg-amber-500/5 text-amber-600" disabled>
+                              <Clock className="mr-2 h-4 w-4" /> Entry in review
                             </Button>
-                          ) : buttonState === "upload" ? (
-                            <Dialog open={dialogOpen && selectedChallenge?.id === challenge.id} onOpenChange={(open) => {
-                              setDialogOpen(open);
-                              if (!open) { setSelectedChallenge(null); setVideoUrl(""); }
-                            }}>
-                              <DialogTrigger asChild>
-                                <Button className="w-full h-10 bg-primary hover:bg-primary/90" onClick={() => { setSelectedChallenge(challenge); setDialogOpen(true); }}>
-                                  <Upload className="w-4 h-4 mr-2" /> Upload Link
-                                </Button>
-                              </DialogTrigger>
-                              <DialogContent className="sm:max-w-md">
-                                <DialogHeader>
-                                  <DialogTitle className="flex items-center gap-2"><Upload className="w-5 h-5 text-primary" /> Submit Your Entry</DialogTitle>
-                                  <DialogDescription>Enter your video link for <span className="font-semibold">{challenge.title}</span></DialogDescription>
-                                </DialogHeader>
-                                <div className="space-y-4 pt-4">
-                                  {(challenge.rules || challenge.description) && (
-                                    <div className="p-3 bg-muted rounded-lg text-xs text-muted-foreground">
-                                      <p className="font-medium text-foreground mb-1">📋 Challenge Rules</p>
-                                      <p className="leading-relaxed whitespace-pre-line">{challenge.rules || challenge.description}</p>
-                                    </div>
-                                  )}
-                                  {challenge.song_title && (
-                                    <div className="p-3 bg-muted rounded-lg text-xs">
-                                      <p className="font-medium text-foreground mb-1">🎵 Song</p>
-                                      <p className="text-muted-foreground">{challenge.song_title}</p>
-                                      {challenge.song_url && (
-                                        <a href={challenge.song_url} target="_blank" rel="noopener noreferrer" className="text-primary flex items-center gap-1 mt-1 hover:underline">
-                                          <ExternalLink className="w-3 h-3" /> Listen to song
-                                        </a>
-                                      )}
-                                    </div>
-                                  )}
-                                  <div className="space-y-2">
-                                    <Label className="flex items-center gap-2 text-sm"><ExternalLink className="w-4 h-4 text-muted-foreground" /> Video URL</Label>
-                                    <Input placeholder="https://tiktok.com/@username/video/..." value={videoUrl} onChange={(e) => setVideoUrl(e.target.value)} />
-                                    <p className="text-xs text-muted-foreground">Paste link from TikTok, Instagram, or YouTube</p>
-                                  </div>
-                                  <div className="flex gap-3">
-                                    <Button variant="outline" className="flex-1" onClick={() => { setDialogOpen(false); setSelectedChallenge(null); }}>Cancel</Button>
-                                    <Button className="flex-1 bg-primary" onClick={handleParticipate} disabled={submitting || !videoUrl.trim()}>
-                                      {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <>Submit <ArrowRight className="w-4 h-4 ml-2" /></>}
-                                    </Button>
-                                  </div>
-                                </div>
-                              </DialogContent>
-                            </Dialog>
+                          ) : state === "rejected" ? (
+                            <Button variant="outline" className="h-10 w-full" disabled>Entry not approved</Button>
+                          ) : closed ? (
+                            <Button variant="outline" className="h-10 w-full" disabled>Challenge closed</Button>
+                          ) : state === "upload" ? (
+                            <Button className="h-10 w-full gap-2" onClick={() => openSubmit(challenge)}>
+                              <Upload className="h-4 w-4" /> Submit your video
+                            </Button>
                           ) : (
-                            <Button className="w-full h-10 bg-orange-500 hover:bg-orange-600 text-white" onClick={() => handlePayment(challenge)} disabled={submitting}>
-                              <CreditCard className="w-4 h-4 mr-2" /> Pay ₦{globalEntryFee.toLocaleString()}
+                            <Button className="h-10 w-full gap-2" onClick={() => handlePayment(challenge)} disabled={submitting}>
+                              <CreditCard className="h-4 w-4" /> Join for ₦{globalEntryFee.toLocaleString()}
                             </Button>
                           )}
-                        </CardContent>
-                      </Card>
-                    </motion.div>
-                  );
-                })}
-              </AnimatePresence>
-            </motion.div>
-          )}
-
-          {!loading && filtered.length === 0 && (
-            <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="text-center py-20">
-              <div className="w-16 h-16 mx-auto rounded-full bg-muted flex items-center justify-center mb-4">
-                <Search className="w-8 h-8 text-muted-foreground" />
-              </div>
-              <h3 className="font-semibold text-lg">No challenges found</h3>
-              <p className="text-muted-foreground text-sm mt-1">Try adjusting your search</p>
-            </motion.div>
-          )}
-        </div>
+                        </div>
+                      </div>
+                    </div>
+                  </motion.div>
+                );
+              })}
+            </AnimatePresence>
+          </motion.div>
+        )}
       </div>
+
+      {/* Submit entry */}
+      <Dialog open={dialogOpen && !!selectedChallenge} onOpenChange={(open) => { setDialogOpen(open); if (!open) { setSelectedChallenge(null); setVideoUrl(""); } }}>
+        <DialogContent className="sm:max-w-md">
+          {selectedChallenge && (
+            <>
+              <DialogHeader>
+                <DialogTitle className="flex items-center gap-2"><Upload className="h-5 w-5 text-primary" /> Submit your entry</DialogTitle>
+                <DialogDescription>Paste the link to your video for <span className="font-semibold">{selectedChallenge.title}</span>.</DialogDescription>
+              </DialogHeader>
+              <div className="space-y-4 pt-2">
+                {(selectedChallenge.rules || selectedChallenge.description) && (
+                  <div className="max-h-40 overflow-auto rounded-xl bg-muted p-3 text-xs text-muted-foreground">
+                    <p className="mb-1 font-medium text-foreground">Rules</p>
+                    <p className="whitespace-pre-line leading-relaxed">{selectedChallenge.rules || selectedChallenge.description}</p>
+                  </div>
+                )}
+                {selectedChallenge.song_title && (
+                  <div className="rounded-xl bg-muted p-3 text-xs">
+                    <p className="mb-1 font-medium text-foreground">Song</p>
+                    <p className="text-muted-foreground">{selectedChallenge.song_title}</p>
+                    {selectedChallenge.song_url && (
+                      <a href={selectedChallenge.song_url} target="_blank" rel="noopener noreferrer" className="mt-1 flex items-center gap-1 text-primary hover:underline">
+                        <ExternalLink className="h-3 w-3" /> Listen to the song
+                      </a>
+                    )}
+                  </div>
+                )}
+                <div className="space-y-2">
+                  <Label htmlFor="video-url">Video link</Label>
+                  <Input id="video-url" placeholder="https://www.tiktok.com/@you/video/…" value={videoUrl} onChange={(e) => setVideoUrl(e.target.value)} />
+                  <p className="text-xs text-muted-foreground">TikTok, Instagram or YouTube. Make sure the video is public.</p>
+                </div>
+                <div className="flex gap-3">
+                  <Button variant="outline" className="flex-1" onClick={() => { setDialogOpen(false); setSelectedChallenge(null); }}>Cancel</Button>
+                  <Button className="flex-1" onClick={handleParticipate} disabled={submitting || !/^https?:\/\/\S+$/.test(videoUrl.trim())}>
+                    {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <>Submit <ArrowRight className="ml-2 h-4 w-4" /></>}
+                  </Button>
+                </div>
+              </div>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
     </DashboardLayout>
   );
 };

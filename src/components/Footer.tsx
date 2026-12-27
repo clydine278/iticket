@@ -1,4 +1,5 @@
 import { Link } from "react-router-dom";
+import Logo from "@/components/Logo";
 import { useAuth } from "@/contexts/AuthContext";
 
 const Footer = () => {
@@ -9,9 +10,7 @@ const Footer = () => {
       <div className="container">
         <div className="grid grid-cols-2 md:grid-cols-4 gap-6 mb-8">
           <div className="col-span-2 md:col-span-1">
-            <p className="font-display font-bold text-lg mb-2">
-              <span className="text-primary">●</span> iticket
-            </p>
+            <Logo className="mb-3" />
             <p className="text-nav-foreground/60 text-xs leading-relaxed mb-3">
               iticket is an event ticketing platform for memorable experiences. Sign up to receive information about upcoming events.
             </p>
@@ -53,8 +52,8 @@ const Footer = () => {
         </div>
 
         <div className="border-t border-nav-foreground/10 pt-4 flex items-center justify-between">
-          <Link to="/" className="font-display text-sm font-bold">
-            <span className="text-primary">●</span> iticket
+          <Link to="/" aria-label="iticket home">
+            <Logo markClassName="h-6 w-6" textClassName="text-sm" />
           </Link>
           <div className="hidden md:flex items-center gap-6 text-xs text-nav-foreground/60">
             <Link to="/" className="hover:text-primary transition-colors">Home</Link>

@@ -1,338 +1,321 @@
-import { useEffect, useState, useCallback } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
+import { format, formatDistanceToNowStrict } from "date-fns";
+import { motion } from "framer-motion";
 import { supabase } from "@/integrations/supabase/client";
+import { startBookingPayment, verifyPayment } from "@/lib/payments";
 import { useAuth } from "@/contexts/AuthContext";
 import DashboardLayout from "@/layouts/DashboardLayout";
-import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
-import { CalendarPlus, MapPin, Calendar, Users, Check, X, Loader2, CreditCard, Clock, CheckCircle2 } from "lucide-react";
-import { motion } from "framer-motion";
-import { format } from "date-fns";
 import { toast } from "@/hooks/use-toast";
+import { cn } from "@/lib/utils";
+import {
+  Calendar, MapPin, Check, X, Loader2, CreditCard, CheckCircle2, Mic2, Inbox, MessageSquareQuote,
+  ShieldCheck, Clock, XCircle, Search,
+} from "lucide-react";
+
+type Person = { id?: string; full_name?: string | null; stage_name?: string | null; email?: string | null; avatar_url?: string | null };
+type Booking = {
+  id: string; artist_id: string; organizer_id: string; event_name: string | null; event_date: string | null;
+  venue: string | null; offered_price: number | null; message: string | null; status: string | null;
+  payment_status: string | null; created_at: string | null; organizer: Person; artist: Person;
+  [k: string]: unknown;
+};
+type Tab = "all" | "action" | "confirmed" | "closed";
+
+const naira = (n: number | null) => (n ? `₦${Number(n).toLocaleString()}` : "—");
+const personName = (p: Person) => p.stage_name || p.full_name || p.email || "Unknown";
+
+const STEPS = ["Requested", "Accepted", "Paid"] as const;
+const stepIndex = (s: string | null) => (s === "paid" ? 2 : s === "accepted" ? 1 : 0);
+
+const STATUS = {
+  pending: { label: "Waiting for reply", cls: "bg-amber-500/15 text-amber-500", icon: Clock },
+  accepted: { label: "Accepted · awaiting payment", cls: "bg-sky-500/15 text-sky-500", icon: CreditCard },
+  paid: { label: "Confirmed & paid", cls: "bg-emerald-500/15 text-emerald-500", icon: CheckCircle2 },
+  declined: { label: "Declined", cls: "bg-destructive/15 text-destructive", icon: XCircle },
+} as const;
+const statusOf = (s: string | null) => STATUS[(s as keyof typeof STATUS) || "pending"] || STATUS.pending;
 
 const MyBookings = () => {
   const { user } = useAuth();
-  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  
-  const [bookings, setBookings] = useState<any[]>([]);
+  const [bookings, setBookings] = useState<Booking[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [accountType, setAccountType] = useState<string>("personal");
-  
+  const [accountType, setAccountType] = useState<string | null>(null);
   const [processingId, setProcessingId] = useState<string | null>(null);
-  const [verifyingPayment, setVerifyingPayment] = useState(false);
+  const [verifying, setVerifying] = useState(false);
+  const [tab, setTab] = useState<Tab>("all");
 
-  // 1. Fetch the user's account type (Dependency fixed to user?.id to prevent infinite loops)
+  const isArtist = accountType === "artist";
+
   useEffect(() => {
-    const fetchAccountType = async () => {
-      if (!user) return setLoading(false);
-      
-      const { data: profile, error: profileError } = await supabase
-        .from("profiles")
-        .select("account_type")
-        .eq("id", user.id)
-        .single();
-        
-      if (!profileError && profile) {
-        setAccountType(profile.account_type || "personal");
-      }
-    };
-    
-    fetchAccountType();
-  }, [user?.id]);
+    if (!user) { setLoading(false); return; }
+    supabase.from("profiles").select("account_type").eq("id", user.id).single()
+      .then(({ data }) => setAccountType(data?.account_type || "personal"));
+  }, [user?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // 2. Fetch bookings
   const fetchBookings = useCallback(async () => {
     if (!user || !accountType) return;
-    
     setLoading(true);
     setError(null);
-
     try {
-      const isArtist = accountType === "artist";
-      const filterColumn = isArtist ? "artist_id" : "organizer_id";
-
-      const { data: rawBookings, error: fetchError } = await supabase
-        .from("bookings")
-        .select("*")
-        .eq(filterColumn, user.id)
-        .order("created_at", { ascending: false });
-
-      if (fetchError) throw fetchError;
-      
-      if (!rawBookings || rawBookings.length === 0) {
-        setBookings([]);
-        setLoading(false);
-        return;
-      }
-      
-      const enrichedBookings = await Promise.all(
-        rawBookings.map(async (booking) => {
-          const [{ data: organizer }, { data: artist }] = await Promise.all([
-            supabase.from("profiles").select("id, full_name, stage_name, email, avatar_url").eq("id", booking.organizer_id).single(),
-            supabase.from("profiles").select("id, full_name, stage_name, email, avatar_url").eq("id", booking.artist_id).single()
-          ]);
-          
-          return {
-            ...booking,
-            organizer: organizer || { email: "Unknown" },
-            artist: artist || { email: "Unknown" },
-          };
-        })
-      );
-      
-      setBookings(enrichedBookings);
+      const col = accountType === "artist" ? "artist_id" : "organizer_id";
+      const { data: rows, error: e } = await supabase.from("bookings").select("*").eq(col, user.id).order("created_at", { ascending: false });
+      if (e) throw e;
+      const ids = [...new Set((rows || []).flatMap((b) => [b.artist_id, b.organizer_id]))];
+      const { data: people } = ids.length
+        ? await supabase.from("profiles").select("id, full_name, stage_name, email, avatar_url").in("id", ids)
+        : { data: [] as Person[] };
+      const byId = Object.fromEntries((people || []).map((p) => [p.id, p]));
+      setBookings((rows || []).map((b) => ({ ...b, organizer: byId[b.organizer_id] || {}, artist: byId[b.artist_id] || {} })) as Booking[]);
     } catch (err: any) {
-      console.error("Unexpected error:", err);
       setError(err.message);
     } finally {
       setLoading(false);
     }
-  }, [user?.id, accountType]);
+  }, [user?.id, accountType]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  useEffect(() => {
-    fetchBookings();
-  }, [fetchBookings]);
+  useEffect(() => { fetchBookings(); }, [fetchBookings]);
 
-  // 3. Check for Paystack redirect to verify payment
+  // Back from Paystack: confirm the payment.
   useEffect(() => {
     const reference = searchParams.get("reference") || searchParams.get("trxref");
-    if (reference) {
-      verifyPaymentAndRefresh(reference);
-    }
-  }, [searchParams]);
+    if (!reference) return;
+    (async () => {
+      setVerifying(true);
+      try {
+        await verifyPayment(reference);
+        toast({ title: "Payment successful 🎉", description: "The booking is confirmed and the entertainer has been notified." });
+      } catch (err: any) {
+        toast({ title: "Payment not confirmed yet", description: err?.message || "Refresh in a moment.", variant: "destructive" });
+      } finally {
+        setSearchParams({});
+        setVerifying(false);
+        fetchBookings();
+      }
+    })();
+  }, [searchParams]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const verifyPaymentAndRefresh = async (reference: string) => {
-    setVerifyingPayment(true);
-    toast({ title: "Verifying payment...", description: "Please wait..." });
-    
+  const respond = async (id: string, status: "accepted" | "declined") => {
+    setProcessingId(id);
     try {
-      // Give the webhook a second to update the database
-      await new Promise(resolve => setTimeout(resolve, 2000));
-      
-      toast({ title: "Payment Successful! 🎉", description: "The artist has been notified.", variant: "default" });
-      await fetchBookings();
-      setSearchParams({}); // Clear URL params
-    } catch (err) {
-      console.error("Verification error:", err);
-    } finally {
-      setVerifyingPayment(false);
-    }
-  };
-
-  // 4. Handle Artist Accept/Decline
-  const handleResponse = async (bookingId: string, status: "accepted" | "declined") => {
-    setProcessingId(bookingId);
-    try {
-      const { error } = await supabase
-        .from("bookings")
-        .update({ status, updated_at: new Date().toISOString() })
-        .eq("id", bookingId);
-
-      if (error) throw error;
-
-      toast({ title: `Booking ${status}`, description: `You have ${status} the booking request.` });
-      await fetchBookings();
+      const { error: e } = await supabase.from("bookings").update({ status, updated_at: new Date().toISOString() }).eq("id", id);
+      if (e) throw e;
+      toast({ title: status === "accepted" ? "Booking accepted" : "Booking declined", description: status === "accepted" ? "The organizer can now pay to confirm." : "The organizer has been told." });
+      fetchBookings();
     } catch (err: any) {
-      toast({ title: "Error", description: err.message, variant: "destructive" });
+      toast({ title: "Something went wrong", description: err.message, variant: "destructive" });
     } finally {
       setProcessingId(null);
     }
   };
 
-  // 5. Handle Organizer Payment
-  const handlePayment = async (booking: any) => {
-    if (!user) return;
-    setProcessingId(booking.id);
-    
+  const pay = async (b: Booking) => {
+    setProcessingId(b.id);
     try {
-      const { data: { session } } = await supabase.auth.getSession();
-      const res = await fetch(
-        `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/paystack?action=initialize`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${session?.access_token}`,
-          },
-          body: JSON.stringify({
-            email: user.email,
-            amount: booking.offered_price, 
-            callback_url: window.location.href, 
-            metadata: {
-              user_id: user.id,
-              booking_id: booking.id,
-              event_name: booking.event_name,
-              type: "booking_payment", // This matches your updated webhook logic!
-            },
-          }),
-        }
-      );
-
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Payment initialization failed");
-      
-      window.location.href = data.authorization_url;
+      await startBookingPayment(b.id);
     } catch (err: any) {
-      toast({ title: "Payment Error", description: err.message, variant: "destructive" });
+      toast({ title: "Couldn't start payment", description: err.message, variant: "destructive" });
       setProcessingId(null);
     }
   };
 
-  const statusColor = (s: string) => {
-    if (s === "paid") return "bg-blue-500/20 text-blue-400 border-blue-500/30";
-    if (s === "accepted") return "bg-emerald-500/20 text-emerald-400 border-emerald-500/30";
-    if (s === "declined") return "bg-red-500/20 text-red-400 border-red-500/30";
-    return "bg-orange-500/20 text-orange-400 border-orange-500/30"; // Pending
-  };
+  const needsAction = (b: Booking) => (isArtist ? b.status === "pending" : b.status === "accepted");
+  const counts = useMemo(() => ({
+    all: bookings.length,
+    action: bookings.filter(needsAction).length,
+    confirmed: bookings.filter((b) => b.status === "paid").length,
+    closed: bookings.filter((b) => b.status === "declined").length,
+  }), [bookings, isArtist]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const isArtist = accountType === "artist";
+  const visible = bookings.filter((b) =>
+    tab === "all" ? true : tab === "action" ? needsAction(b) : tab === "confirmed" ? b.status === "paid" : b.status === "declined");
 
-  if (!user) {
-    return (
-      <DashboardLayout>
-        <div className="flex items-center justify-center h-96"><p className="text-muted-foreground">Please sign in to view bookings</p></div>
-      </DashboardLayout>
-    );
-  }
+  const earned = bookings.filter((b) => b.status === "paid").reduce((s, b) => s + Number(b.offered_price || 0), 0);
 
   return (
     <DashboardLayout>
-      <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="space-y-6 max-w-4xl mx-auto pb-12">
-        <div>
-          <h1 className="text-2xl font-bold flex items-center gap-2">
-            <CalendarPlus className="w-6 h-6 text-primary" />
-            {isArtist ? "Booking Requests" : "My Bookings"}
-          </h1>
-          <p className="text-muted-foreground text-sm mt-1">
-            {isArtist ? "Manage incoming booking requests from organizers" : "Track your artist booking requests and payments"}
-          </p>
+      <div className="mx-auto max-w-4xl space-y-6 pb-12">
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <h1 className="font-display text-2xl font-bold sm:text-3xl">{isArtist ? "Booking requests" : "My bookings"}</h1>
+            <p className="mt-1 text-sm text-muted-foreground">
+              {isArtist ? "Accept the gigs you want. You get paid once the organizer pays here." : "Track the entertainers you've asked to perform at your events."}
+            </p>
+          </div>
+          {!isArtist && (
+            <Button asChild className="h-11 gap-2 rounded-xl px-5">
+              <Link to="/dashboard/hire-artist"><Search className="h-4 w-4" /> Find entertainers</Link>
+            </Button>
+          )}
         </div>
 
-        {error && <div className="p-4 rounded-lg bg-red-500/10 border border-red-500/30 text-red-400 text-sm">Error: {error}</div>}
+        {/* How it works */}
+        <div className="grid grid-cols-3 gap-2 rounded-2xl border border-border/60 bg-card p-3 text-center sm:gap-4 sm:p-4">
+          {[
+            { icon: Inbox, t: isArtist ? "Organizer asks" : "You send a request" },
+            { icon: Check, t: isArtist ? "You accept" : "Entertainer accepts" },
+            { icon: ShieldCheck, t: isArtist ? "They pay, you're booked" : "You pay securely" },
+          ].map((s, i) => (
+            <div key={s.t} className="flex flex-col items-center gap-1.5 sm:flex-row sm:justify-center sm:gap-2.5">
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary/10 text-xs font-bold text-primary">{i + 1}</span>
+              <span className="text-[11px] font-medium text-muted-foreground sm:text-xs">{s.t}</span>
+            </div>
+          ))}
+        </div>
 
-        {loading || verifyingPayment ? (
-          <div className="flex flex-col items-center justify-center py-20 text-muted-foreground">
-            <Loader2 className="w-8 h-8 border-b-2 animate-spin text-primary mb-4" />
-            <p>{verifyingPayment ? "Verifying payment..." : "Loading bookings..."}</p>
+        {bookings.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex gap-1 overflow-x-auto rounded-xl bg-muted/50 p-1">
+              {([["all", "All"], ["action", isArtist ? "To reply" : "To pay"], ["confirmed", "Confirmed"], ["closed", "Declined"]] as const).map(([k, l]) => (
+                <button
+                  key={k}
+                  onClick={() => setTab(k)}
+                  className={cn("flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors",
+                    tab === k ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground")}
+                >
+                  {l}
+                  <span className={cn("rounded-full px-1.5 text-[10px]", k === "action" && counts.action ? "bg-primary text-primary-foreground" : tab === k ? "bg-primary/10 text-primary" : "bg-muted")}>{counts[k]}</span>
+                </button>
+              ))}
+            </div>
+            {isArtist && earned > 0 && (
+              <p className="text-xs text-muted-foreground">Booked so far: <b className="text-sm text-foreground">{naira(earned)}</b></p>
+            )}
           </div>
+        )}
+
+        {error && <div className="rounded-xl border border-destructive/30 bg-destructive/10 p-4 text-sm text-destructive">{error}</div>}
+
+        {loading || verifying ? (
+          verifying ? (
+            <div className="flex flex-col items-center justify-center rounded-2xl border border-border/60 py-16 text-muted-foreground">
+              <Loader2 className="mb-3 h-7 w-7 animate-spin text-primary" /> Confirming your payment…
+            </div>
+          ) : (
+            <div className="space-y-3">{Array.from({ length: 3 }).map((_, i) => <div key={i} className="h-44 animate-pulse rounded-2xl bg-muted/50" />)}</div>
+          )
         ) : bookings.length === 0 ? (
-          <Card className="border-dashed border-2 border-gray-800 bg-muted/20">
-            <CardContent className="py-12 text-center">
-              <CalendarPlus className="w-12 h-12 text-muted-foreground mx-auto mb-3" />
-              <h3 className="font-semibold text-lg">No bookings yet</h3>
-              <p className="text-muted-foreground text-sm mt-1">
-                {isArtist ? "Booking requests will appear here when organizers request you" : "Your booking requests to entertainers will appear here"}
-              </p>
-            </CardContent>
-          </Card>
+          <div className="relative overflow-hidden rounded-3xl border border-border/60 bg-card px-6 py-14 text-center">
+            <div className="pointer-events-none absolute inset-x-0 -top-24 mx-auto h-48 w-[26rem] rounded-full bg-primary/20 blur-3xl" />
+            <div className="relative mx-auto mb-5 flex h-16 w-16 items-center justify-center rounded-2xl bg-primary/10 text-primary ring-1 ring-primary/20">
+              <Mic2 className="h-7 w-7" />
+            </div>
+            <h2 className="relative font-display text-xl font-bold">{isArtist ? "No requests yet" : "No bookings yet"}</h2>
+            <p className="relative mx-auto mt-2 max-w-sm text-sm text-muted-foreground">
+              {isArtist
+                ? "Make your profile stand out with photos, videos and a price so organizers can find you."
+                : "Find a singer, DJ or comedian for your event and send them a booking request."}
+            </p>
+            <Button asChild className="relative mt-6 h-11 gap-2 rounded-xl px-5">
+              <Link to={isArtist ? "/dashboard/profile" : "/dashboard/hire-artist"}>
+                {isArtist ? "Polish my profile" : <><Search className="h-4 w-4" /> Find entertainers</>}
+              </Link>
+            </Button>
+          </div>
+        ) : visible.length === 0 ? (
+          <p className="rounded-2xl border border-dashed border-border/60 py-12 text-center text-sm text-muted-foreground">Nothing here right now.</p>
         ) : (
-          <div className="grid gap-4">
-            {bookings.map((booking, i) => {
-              const otherParty = isArtist ? booking.organizer : booking.artist;
-              const otherName = otherParty?.stage_name || otherParty?.full_name || otherParty?.email || "Unknown";
-              
+          <div className="space-y-4">
+            {visible.map((b, i) => {
+              const other = isArtist ? b.organizer : b.artist;
+              const st = statusOf(b.status);
+              const declined = b.status === "declined";
+              const step = stepIndex(b.status);
+              const busy = processingId === b.id;
               return (
-                <motion.div key={booking.id} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.05 }}>
-                  <Card className="border-gray-800 bg-[#1a1a1a]">
-                    <CardContent className="p-5">
-                      <div className="flex flex-col gap-3">
-                        
-                        {/* Header Row */}
-                        <div className="flex items-start justify-between flex-wrap gap-2">
-                          <div className="space-y-1">
-                            <h3 className="font-semibold text-white text-lg">{booking.event_name || "Untitled Event"}</h3>
-                            <p className="text-sm text-muted-foreground">
-                              {isArtist ? "From Organizer:" : "Artist:"} <span className="text-orange-400 font-medium">{otherName}</span>
-                            </p>
-                          </div>
-                          <Badge className={`capitalize px-3 py-1 text-xs border ${statusColor(booking.status)}`}>
-                            {booking.status}
-                          </Badge>
-                        </div>
-
-                        {/* Details Row */}
-                        <div className="flex flex-wrap gap-x-6 gap-y-2 text-sm text-muted-foreground bg-black/40 p-3 rounded-lg border border-gray-800/50">
-                          {booking.event_date && (
-                            <span className="flex items-center gap-1.5"><Calendar className="w-4 h-4 text-gray-500" />{format(new Date(booking.event_date), "MMM d, yyyy")}</span>
-                          )}
-                          {booking.venue && (
-                            <span className="flex items-center gap-1.5"><MapPin className="w-4 h-4 text-gray-500" />{booking.venue}</span>
-                          )}
-                          {booking.offered_price && (
-                            <span className="flex items-center gap-1.5 font-medium text-white"><CreditCard className="w-4 h-4 text-primary" />₦{Number(booking.offered_price).toLocaleString()}</span>
-                          )}
-                          {booking.expected_audience_size && (
-                            <span className="flex items-center gap-1.5"><Users className="w-4 h-4 text-gray-500" />{booking.expected_audience_size} guests</span>
-                          )}
-                        </div>
-
-                        {booking.event_type && (
-                          <div className="flex gap-2">
-                            <span className="text-xs px-2.5 py-1 rounded-full bg-gray-800 text-gray-300 capitalize">{booking.event_type}</span>
-                            {booking.deposit_available && <span className="text-xs px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400">Deposit Available</span>}
-                          </div>
-                        )}
-
-                        {booking.message && (
-                          <div className="text-sm text-gray-300 bg-gray-900/80 p-3 rounded-lg border border-gray-800 mt-2">
-                            <span className="text-xs text-gray-500 block mb-1">Message:</span>
-                            {booking.message}
-                          </div>
-                        )}
-
-                        {/* --- ACTIONS SECTION --- */}
-                        <div className="pt-3 mt-2 border-t border-gray-800/50">
-                          
-                          {/* Artist View: Accept/Decline Buttons */}
-                          {isArtist && booking.status === "pending" && (
-                            <div className="flex items-center gap-3">
-                              <Button size="sm" onClick={() => handleResponse(booking.id, "accepted")} disabled={processingId === booking.id} className="bg-emerald-600 hover:bg-emerald-700 w-28">
-                                {processingId === booking.id ? <Loader2 className="w-4 h-4 animate-spin" /> : <><Check className="w-4 h-4 mr-1" /> Accept</>}
-                              </Button>
-                              <Button size="sm" variant="outline" onClick={() => handleResponse(booking.id, "declined")} disabled={processingId === booking.id} className="w-28 border-red-500/30 text-red-400 hover:bg-red-500/10">
-                                {processingId === booking.id ? <Loader2 className="w-4 h-4 animate-spin" /> : <><X className="w-4 h-4 mr-1" /> Decline</>}
-                              </Button>
-                            </div>
-                          )}
-
-                          {/* Artist View: Awaiting Payment */}
-                          {isArtist && booking.status === "accepted" && (
-                            <div className="text-xs text-amber-500 bg-amber-500/10 border border-amber-500/20 px-3 py-2 rounded-md inline-flex items-center gap-2">
-                              <Clock className="w-3.5 h-3.5" /> Awaiting payment from organizer...
-                            </div>
-                          )}
-
-                          {/* Organizer View: Make Payment Button */}
-                          {!isArtist && booking.status === "accepted" && (
-                            <div>
-                              <p className="text-xs text-emerald-400 mb-2 font-medium">The artist has accepted your request! Secure the booking by making payment.</p>
-                              <Button onClick={() => handlePayment(booking)} disabled={processingId === booking.id} className="bg-primary hover:bg-primary/90 text-white shadow-lg">
-                                {processingId === booking.id ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <CreditCard className="w-4 h-4 mr-2" />}
-                                Pay ₦{Number(booking.offered_price).toLocaleString()}
-                              </Button>
-                            </div>
-                          )}
-
-                          {/* Both Views: Fully Paid */}
-                          {booking.status === "paid" && (
-                            <div className="text-sm font-medium text-blue-400 bg-blue-500/10 border border-blue-500/20 px-4 py-2 rounded-lg inline-flex items-center gap-2">
-                              <CheckCircle2 className="w-4 h-4" /> Booking Officially Confirmed & Paid
-                            </div>
-                          )}
-
-                        </div>
+                <motion.div
+                  key={b.id}
+                  initial={{ opacity: 0, y: 10 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ delay: Math.min(i, 6) * 0.04 }}
+                  className={cn("overflow-hidden rounded-2xl border bg-card", needsAction(b) ? "border-primary/40 shadow-[0_0_0_1px_hsl(var(--primary)/0.15)]" : "border-border/60", declined && "opacity-75")}
+                >
+                  <div className="flex flex-col gap-4 p-5 sm:flex-row sm:items-start">
+                    {/* Person */}
+                    <Link to={isArtist ? "#" : `/dashboard/artist/${b.artist_id}`} className="flex items-center gap-3 sm:w-48 sm:shrink-0 sm:flex-col sm:items-start" onClick={(e) => isArtist && e.preventDefault()}>
+                      {other.avatar_url ? (
+                        <img src={other.avatar_url} alt="" className="h-12 w-12 rounded-full object-cover ring-2 ring-border sm:h-14 sm:w-14" />
+                      ) : (
+                        <div className="flex h-12 w-12 items-center justify-center rounded-full bg-primary/10 font-bold text-primary sm:h-14 sm:w-14">{personName(other).slice(0, 1).toUpperCase()}</div>
+                      )}
+                      <div className="min-w-0">
+                        <p className="text-[10px] uppercase tracking-wider text-muted-foreground">{isArtist ? "Organizer" : "Entertainer"}</p>
+                        <p className="truncate text-sm font-semibold">{personName(other)}</p>
                       </div>
-                    </CardContent>
-                  </Card>
+                    </Link>
+
+                    {/* Details */}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <h3 className="font-display text-lg font-bold leading-tight">{b.event_name || "Untitled event"}</h3>
+                        <span className={cn("inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold", st.cls)}>
+                          <st.icon className="h-3.5 w-3.5" /> {st.label}
+                        </span>
+                      </div>
+                      <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                        {b.event_date && <span className="flex items-center gap-1.5"><Calendar className="h-3.5 w-3.5" />{format(new Date(b.event_date), "EEE, d MMM yyyy")}</span>}
+                        {b.venue && <span className="flex items-center gap-1.5"><MapPin className="h-3.5 w-3.5" />{b.venue}</span>}
+                        {b.created_at && <span>Sent {formatDistanceToNowStrict(new Date(b.created_at))} ago</span>}
+                      </div>
+
+                      {b.message && (
+                        <div className="mt-3 flex gap-2 rounded-xl bg-muted/40 p-3 text-sm">
+                          <MessageSquareQuote className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
+                          <p className="text-muted-foreground">{b.message}</p>
+                        </div>
+                      )}
+
+                      {/* Progress */}
+                      {!declined && (
+                        <div className="mt-4 flex items-center gap-2">
+                          {STEPS.map((s, n) => (
+                            <div key={s} className="flex flex-1 items-center gap-2">
+                              <span className={cn("flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] font-bold",
+                                n <= step ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground")}>
+                                {n < step || step === 2 ? <Check className="h-3 w-3" /> : n + 1}
+                              </span>
+                              <span className={cn("text-[11px]", n <= step ? "font-medium text-foreground" : "text-muted-foreground")}>{s}</span>
+                              {n < STEPS.length - 1 && <span className={cn("h-px flex-1", n < step ? "bg-primary" : "bg-border")} />}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Footer */}
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border/60 bg-muted/20 px-5 py-3">
+                    <p className="text-xs text-muted-foreground">Offer <b className="ml-1 font-display text-lg text-foreground">{naira(b.offered_price)}</b></p>
+
+                    {isArtist && b.status === "pending" && (
+                      <div className="flex gap-2">
+                        <Button size="sm" variant="outline" onClick={() => respond(b.id, "declined")} disabled={busy} className="h-9 gap-1 rounded-lg border-destructive/30 text-destructive hover:bg-destructive/10">
+                          <X className="h-4 w-4" /> Decline
+                        </Button>
+                        <Button size="sm" onClick={() => respond(b.id, "accepted")} disabled={busy} className="h-9 gap-1 rounded-lg bg-emerald-600 text-white hover:bg-emerald-700">
+                          {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />} Accept
+                        </Button>
+                      </div>
+                    )}
+                    {isArtist && b.status === "accepted" && <p className="text-xs text-sky-500">Waiting for the organizer to pay</p>}
+                    {!isArtist && b.status === "pending" && <p className="text-xs text-amber-500">Waiting for the entertainer to reply</p>}
+                    {!isArtist && b.status === "accepted" && (
+                      <Button onClick={() => pay(b)} disabled={busy} className="h-10 gap-2 rounded-lg">
+                        {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <CreditCard className="h-4 w-4" />} Pay {naira(b.offered_price)}
+                      </Button>
+                    )}
+                    {b.status === "paid" && <p className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-500"><ShieldCheck className="h-4 w-4" /> Paid through iticket</p>}
+                    {declined && <p className="text-xs text-muted-foreground">{isArtist ? "You declined this request" : "Try another entertainer"}</p>}
+                  </div>
                 </motion.div>
               );
             })}
           </div>
         )}
-      </motion.div>
+      </div>
     </DashboardLayout>
   );
 };

@@ -18,6 +18,8 @@ const AuthContext = createContext<AuthContextType>({
   signOut: async () => {},
 });
 
+let typeRefreshTried = false;
+
 export const useAuth = () => useContext(AuthContext);
 
 export const AuthProvider = ({ children }: { children: ReactNode }) => {
@@ -26,13 +28,18 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
   const [loading, setLoading] = useState(true);
   const [accountStatus, setAccountStatus] = useState<string | null>(null);
 
-  const fetchStatus = async (userId: string) => {
+  const fetchStatus = async (userId: string, metaType?: string) => {
     const { data } = await supabase
       .from("profiles")
-      .select("status")
+      .select("status, account_type")
       .eq("id", userId)
       .single();
     setAccountStatus(data?.status || "active");
+    // An admin changed this account's type: refresh the login so the new type takes effect.
+    if (data?.account_type && metaType && data.account_type !== metaType && !typeRefreshTried) {
+      typeRefreshTried = true; // only once, so a mismatch can never cause a refresh loop
+      await supabase.auth.refreshSession();
+    }
   };
 
   useEffect(() => {
@@ -42,7 +49,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         setUser(session?.user ?? null);
         setLoading(false);
         if (session?.user) {
-          setTimeout(() => fetchStatus(session.user.id), 0);
+          setTimeout(() => fetchStatus(session.user.id, session.user.user_metadata?.account_type), 0);
         } else {
           setAccountStatus(null);
         }
@@ -53,7 +60,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
       setSession(session);
       setUser(session?.user ?? null);
       setLoading(false);
-      if (session?.user) fetchStatus(session.user.id);
+      if (session?.user) fetchStatus(session.user.id, session.user.user_metadata?.account_type);
     });
 
     return () => subscription.unsubscribe();

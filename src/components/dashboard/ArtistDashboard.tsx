@@ -1,227 +1,263 @@
 import { useEffect, useState } from "react";
-import { Card, CardContent } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
-import { motion } from "framer-motion";
-import { DollarSign, CheckCircle, XCircle, TrendingUp, Calendar, Wallet, Music, Star, Ticket, ArrowRight, MapPin, Share2 } from "lucide-react";
 import { Link } from "react-router-dom";
+import { motion } from "framer-motion";
+import { format } from "date-fns";
+import { toast } from "sonner";
 import { useAuth } from "@/contexts/AuthContext";
 import { supabase } from "@/integrations/supabase/client";
-import { toast as sonnerToast } from "sonner";
-import { toast } from "@/hooks/use-toast";
-import { format } from "date-fns";
-
-const item = { hidden: { opacity: 0, y: 20 }, show: { opacity: 1, y: 0 } };
+import { Button } from "@/components/ui/button";
+import EventCard from "@/components/EventCard";
+import { cn } from "@/lib/utils";
+import {
+  Wallet, Inbox, CheckCircle2, Hourglass, XCircle, CalendarDays, MapPin, ArrowRight, Mic2, Eye,
+  Check, Circle, Sparkles, Ticket, Loader2, Share2,
+} from "lucide-react";
 
 const ArtistDashboard = () => {
   const { user } = useAuth();
   const [bookings, setBookings] = useState<any[]>([]);
-  const [transactions, setTransactions] = useState<any[]>([]);
+  const [organizers, setOrganizers] = useState<Record<string, any>>({});
+  const [profile, setProfile] = useState<any>(null);
   const [events, setEvents] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [acting, setActing] = useState<string | null>(null);
 
   const fetchData = async () => {
     if (!user) return;
-    const [bkRes, txRes, evRes] = await Promise.all([
+    const [bk, pr, ev] = await Promise.all([
       supabase.from("bookings").select("*").eq("artist_id", user.id).order("created_at", { ascending: false }),
-      supabase.from("transactions").select("*").eq("user_id", user.id).order("created_at", { ascending: false }),
-      supabase.from("events").select("*, ticket_types(price)").eq("status", "published").order("date", { ascending: true }).limit(5),
+      supabase.from("profiles").select("*").eq("id", user.id).maybeSingle(),
+      supabase.from("events").select("id, title, date, venue, city, category, banner_url, ticket_types(price, quantity, sold)")
+        .eq("status", "published").gte("date", new Date().toISOString()).order("date", { ascending: true }).limit(4),
     ]);
-    setBookings(bkRes.data || []);
-    setTransactions(txRes.data || []);
-    setEvents(evRes.data || []);
+    const list = bk.data || [];
+    setBookings(list);
+    setProfile(pr.data);
+    setEvents(ev.data || []);
+    const ids = [...new Set(list.map((b) => b.organizer_id))];
+    if (ids.length) {
+      const { data } = await supabase.from("profiles").select("id, full_name, avatar_url").in("id", ids);
+      setOrganizers(Object.fromEntries((data || []).map((p) => [p.id, p])));
+    }
     setLoading(false);
   };
 
   useEffect(() => { fetchData(); }, [user]);
 
-  const handleBookingAction = async (bookingId: string, status: "accepted" | "declined") => {
-    const { error } = await supabase.from("bookings").update({ status }).eq("id", bookingId);
-    if (error) { sonnerToast.error(error.message); return; }
-    sonnerToast.success(`Booking ${status}`);
-    fetchData();
+  const respond = async (id: string, status: "accepted" | "declined") => {
+    setActing(id + status);
+    const { error } = await supabase.from("bookings").update({ status }).eq("id", id);
+    setActing(null);
+    if (error) { toast.error(error.message); return; }
+    toast.success(status === "accepted" ? "Accepted. The organizer can now pay." : "Request declined");
+    setBookings((prev) => prev.map((b) => (b.id === id ? { ...b, status } : b)));
   };
-
-  const handleShare = async (event: any) => {
-    const url = `${window.location.origin}/dashboard/event/${event.id}`;
-    if (navigator.share) {
-      try { await navigator.share({ title: event.title, text: `Check out ${event.title}!`, url }); } catch {}
-    } else {
-      await navigator.clipboard.writeText(url);
-      toast({ title: "Link copied!", description: "Event link copied to clipboard." });
-    }
-  };
-
-  const totalEarnings = transactions.filter(t => t.type === "booking_payment" && t.status === "completed").reduce((s, t) => s + Number(t.amount), 0);
-  const pendingBookings = bookings.filter(b => b.status === "pending");
-  const acceptedBookings = bookings.filter(b => b.status === "accepted");
-
-  const stats = [
-    { label: "Total Balance", value: `₦${totalEarnings.toLocaleString()}`, icon: Wallet, gradient: "from-primary to-orange-600" },
-    { label: "Total Bookings", value: String(bookings.length), icon: DollarSign, gradient: "from-emerald-500 to-teal-600" },
-    { label: "Accepted", value: String(acceptedBookings.length), icon: CheckCircle, gradient: "from-violet-500 to-purple-600" },
-    { label: "Pending", value: String(pendingBookings.length), icon: Star, gradient: "from-amber-500 to-yellow-600" },
-  ];
 
   if (loading) {
-    return <div className="flex justify-center py-12"><div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary" /></div>;
+    return (
+      <div className="space-y-4">
+        <div className="h-36 animate-pulse rounded-3xl bg-muted/50" />
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">{Array.from({ length: 4 }).map((_, i) => <div key={i} className="h-24 animate-pulse rounded-2xl bg-muted/50" />)}</div>
+      </div>
+    );
   }
+
+  const isPaid = (b: any) => b.payment_status === "paid" || b.status === "paid";
+  const earned = bookings.filter(isPaid).reduce((s, b) => s + Number(b.offered_price || 0), 0);
+  const pending = bookings.filter((b) => b.status === "pending");
+  const confirmed = bookings.filter((b) => b.status === "accepted" || isPaid(b));
+  const upcomingGigs = confirmed.filter((b) => b.event_date && new Date(b.event_date) >= new Date())
+    .sort((a, b) => +new Date(a.event_date) - +new Date(b.event_date));
+
+  const checklist = profile ? [
+    { label: "Profile photo", done: !!profile.avatar_url },
+    { label: "Stage name", done: !!profile.stage_name },
+    { label: "Bio", done: (profile.bio || "").length >= 30 },
+    { label: "Booking price", done: !!profile.booking_price },
+    { label: "Location", done: !!profile.city },
+    { label: "3+ gallery photos", done: (profile.gallery_images || []).filter(Boolean).length >= 3 },
+    { label: "A performance video", done: (profile.video_urls || []).filter(Boolean).length > 0 },
+    { label: "A social link", done: Object.values(profile.social_links || {}).some((v) => !!v) },
+  ] : [];
+  const strength = checklist.length ? Math.round((checklist.filter((c) => c.done).length / checklist.length) * 100) : 0;
+
+  const shareProfile = async () => {
+    const url = `${window.location.origin}/artist/${user?.id}`;
+    try {
+      if (navigator.share) await navigator.share({ title: "Book me on iticket", url });
+      else { await navigator.clipboard.writeText(url); toast.success("Profile link copied"); }
+    } catch { /* cancelled */ }
+  };
+
+  const stats = [
+    { label: "Earned", value: `₦${earned.toLocaleString()}`, icon: Wallet, tone: "bg-emerald-500/10 text-emerald-500" },
+    { label: "Requests", value: bookings.length, icon: Inbox, tone: "bg-sky-500/10 text-sky-500" },
+    { label: "To reply", value: pending.length, icon: Hourglass, tone: "bg-amber-500/10 text-amber-500" },
+    { label: "Confirmed", value: confirmed.length, icon: CheckCircle2, tone: "bg-violet-500/10 text-violet-500" },
+  ];
 
   return (
     <div className="space-y-6">
-      <div className="grid grid-cols-2 gap-3">
-        {stats.map((stat) => (
-          <motion.div key={stat.label} variants={item}>
-            <Card className="border-border/40 overflow-hidden">
-              <CardContent className="p-3 sm:p-4">
-                <div className="flex items-center justify-between mb-2">
-                  <span className="text-[10px] sm:text-xs text-muted-foreground font-medium">{stat.label}</span>
-                  <div className={`w-7 h-7 rounded-lg bg-gradient-to-br ${stat.gradient} flex items-center justify-center`}>
-                    <stat.icon className="w-3.5 h-3.5 text-white" />
-                  </div>
-                </div>
-                <p className="font-display text-lg sm:text-xl font-bold">{stat.value}</p>
-              </CardContent>
-            </Card>
+      {/* Profile strength */}
+      <div className="relative overflow-hidden rounded-3xl border border-border/60 bg-card p-5 sm:p-6">
+        <div className="pointer-events-none absolute -right-16 -top-20 h-56 w-56 rounded-full bg-primary/20 blur-3xl" />
+        <div className="relative flex flex-col gap-5 md:flex-row md:items-center">
+          <div className="flex items-center gap-4">
+            <div className="relative h-20 w-20 shrink-0">
+              <svg viewBox="0 0 36 36" className="h-20 w-20 -rotate-90">
+                <circle cx="18" cy="18" r="15.9" fill="none" className="stroke-muted" strokeWidth="3" />
+                <circle cx="18" cy="18" r="15.9" fill="none" className="stroke-primary transition-all" strokeWidth="3" strokeLinecap="round"
+                  strokeDasharray={`${strength} 100`} />
+              </svg>
+              <span className="absolute inset-0 flex items-center justify-center font-display text-lg font-bold">{strength}%</span>
+            </div>
+            <div>
+              <p className="font-display text-lg font-bold">{strength === 100 ? "Your profile is complete" : "Profile strength"}</p>
+              <p className="text-sm text-muted-foreground">
+                {strength === 100 ? "Organizers can see everything they need to book you." : "Complete profiles get more booking requests."}
+              </p>
+              <div className="mt-3 flex flex-wrap gap-2">
+                <Button asChild size="sm" className="h-8 gap-1.5 rounded-full"><Link to="/dashboard/profile"><Sparkles className="h-3.5 w-3.5" /> Edit profile</Link></Button>
+                <Button asChild size="sm" variant="outline" className="h-8 gap-1.5 rounded-full"><Link to={`/dashboard/artist/${user?.id}`}><Eye className="h-3.5 w-3.5" /> Preview</Link></Button>
+                <Button size="sm" variant="outline" onClick={shareProfile} className="h-8 gap-1.5 rounded-full"><Share2 className="h-3.5 w-3.5" /> Share</Button>
+              </div>
+            </div>
+          </div>
+          {strength < 100 && (
+            <div className="grid flex-1 grid-cols-2 gap-x-4 gap-y-1.5 md:ml-auto md:max-w-md">
+              {checklist.map((c) => (
+                <span key={c.label} className={cn("flex items-center gap-1.5 text-xs", c.done ? "text-muted-foreground line-through" : "text-foreground")}>
+                  {c.done ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Circle className="h-3.5 w-3.5 text-muted-foreground" />} {c.label}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Stats */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        {stats.map((s, i) => (
+          <motion.div key={s.label} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.05 }}
+            className="rounded-2xl border border-border/60 bg-card p-4">
+            <div className={cn("mb-3 flex h-9 w-9 items-center justify-center rounded-xl", s.tone)}><s.icon className="h-[18px] w-[18px]" /></div>
+            <p className="truncate font-display text-xl font-bold sm:text-2xl">{s.value}</p>
+            <p className="text-xs text-muted-foreground">{s.label}</p>
           </motion.div>
         ))}
       </div>
 
-      <motion.div variants={item}>
-        <div className="flex items-center justify-between mb-3">
-          <h2 className="font-display text-base sm:text-lg font-semibold">Booking Requests</h2>
-          <Link to="/dashboard/bookings" className="text-xs text-primary font-medium hover:underline">View all</Link>
-        </div>
-        {bookings.length === 0 ? (
-          <Card className="border-dashed border-2 border-border/60 bg-muted/30">
-            <CardContent className="p-6 text-center">
-              <Music className="w-10 h-10 text-muted-foreground/40 mx-auto mb-3" />
-              <p className="text-sm text-muted-foreground font-medium">No booking requests yet</p>
-              <p className="text-xs text-muted-foreground/70">Complete your profile to start receiving bookings</p>
-            </CardContent>
-          </Card>
-        ) : (
-          <div className="space-y-3">
-            {bookings.slice(0, 5).map((booking) => (
-              <Card key={booking.id} className="border-border/40 overflow-hidden">
-                <CardContent className="p-0">
-                  <div className="flex items-center gap-3 p-3">
-                    <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-muted to-muted-foreground/10 flex items-center justify-center shrink-0">
-                      <Music className="w-5 h-5 text-muted-foreground" />
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <p className="font-semibold text-sm truncate">{booking.event_name || "Event"}</p>
-                      <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground mt-0.5">
-                        <Calendar className="w-3 h-3" />
-                        <span>{booking.event_date ? new Date(booking.event_date).toLocaleDateString() : "TBD"}</span>
-                        {booking.offered_price && (
-                          <>
-                            <span className="text-border">•</span>
-                            <span className="text-primary font-medium">₦{Number(booking.offered_price).toLocaleString()}</span>
-                          </>
-                        )}
+      <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_340px]">
+        {/* Requests */}
+        <section>
+          <div className="mb-3 flex items-center justify-between">
+            <h2 className="font-display text-lg font-semibold">Booking requests</h2>
+            <Link to="/dashboard/bookings" className="flex items-center gap-1 text-xs font-medium text-primary hover:underline">View all <ArrowRight className="h-3 w-3" /></Link>
+          </div>
+          {bookings.length === 0 ? (
+            <div className="rounded-3xl border border-dashed border-border/60 px-6 py-12 text-center">
+              <Mic2 className="mx-auto mb-3 h-10 w-10 text-muted-foreground/40" />
+              <p className="font-medium">No requests yet</p>
+              <p className="mx-auto mt-1 max-w-xs text-sm text-muted-foreground">Share your profile link and finish your profile so organizers can find you.</p>
+              <Button variant="outline" onClick={shareProfile} className="mt-4 gap-2 rounded-full"><Share2 className="h-4 w-4" /> Share my profile</Button>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {bookings.slice(0, 5).map((b) => {
+                const org = organizers[b.organizer_id];
+                const paid = isPaid(b);
+                return (
+                  <div key={b.id} className="overflow-hidden rounded-2xl border border-border/60 bg-card">
+                    <div className="flex items-start gap-3 p-4">
+                      {org?.avatar_url ? <img src={org.avatar_url} alt="" className="h-11 w-11 rounded-xl object-cover" /> :
+                        <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-sm font-bold text-primary">{(org?.full_name || "O").slice(0, 1)}</div>}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="truncate font-semibold">{b.event_name || "Event"}</p>
+                            <p className="truncate text-xs text-muted-foreground">from {org?.full_name || "an organizer"}</p>
+                          </div>
+                          <span className={cn("shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold capitalize",
+                            paid ? "bg-emerald-500/15 text-emerald-500" : b.status === "accepted" ? "bg-sky-500/15 text-sky-500"
+                              : b.status === "declined" ? "bg-destructive/15 text-destructive" : "bg-amber-500/15 text-amber-500")}>
+                            {paid ? "Paid" : b.status === "accepted" ? "Awaiting payment" : b.status}
+                          </span>
+                        </div>
+                        <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-muted-foreground">
+                          <span className="flex items-center gap-1"><CalendarDays className="h-3 w-3" />{b.event_date ? format(new Date(b.event_date), "d MMM yyyy") : "Date TBD"}</span>
+                          {b.venue && <span className="flex items-center gap-1"><MapPin className="h-3 w-3" />{b.venue}</span>}
+                          {b.offered_price != null && <span className="font-semibold text-foreground">₦{Number(b.offered_price).toLocaleString()}</span>}
+                        </div>
                       </div>
                     </div>
+                    {b.status === "pending" && (
+                      <div className="grid grid-cols-2 border-t border-border/60">
+                        <button onClick={() => respond(b.id, "declined")} disabled={!!acting}
+                          className="flex items-center justify-center gap-1.5 py-2.5 text-xs font-medium text-destructive transition-colors hover:bg-destructive/5">
+                          {acting === b.id + "declined" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <XCircle className="h-3.5 w-3.5" />} Decline
+                        </button>
+                        <button onClick={() => respond(b.id, "accepted")} disabled={!!acting}
+                          className="flex items-center justify-center gap-1.5 border-l border-border/60 py-2.5 text-xs font-semibold text-emerald-600 transition-colors hover:bg-emerald-500/5">
+                          {acting === b.id + "accepted" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />} Accept
+                        </button>
+                      </div>
+                    )}
                   </div>
-                  {booking.status === "pending" ? (
-                    <div className="flex border-t border-border/40">
-                      <button onClick={() => handleBookingAction(booking.id, "accepted")} className="flex-1 flex items-center justify-center gap-1.5 py-2.5 text-xs font-medium text-emerald-600 hover:bg-emerald-50 transition-colors">
-                        <CheckCircle className="w-3.5 h-3.5" /> Accept
-                      </button>
-                      <div className="w-px bg-border/40" />
-                      <button onClick={() => handleBookingAction(booking.id, "declined")} className="flex-1 flex items-center justify-center gap-1.5 py-2.5 text-xs font-medium text-destructive hover:bg-destructive/5 transition-colors">
-                        <XCircle className="w-3.5 h-3.5" /> Decline
-                      </button>
-                    </div>
-                  ) : (
-                    <div className={`border-t border-border/40 px-3 py-2 ${booking.status === "accepted" ? "bg-emerald-50/50" : "bg-destructive/5"}`}>
-                      <span className={`text-[11px] font-medium flex items-center gap-1 ${booking.status === "accepted" ? "text-emerald-600" : "text-destructive"}`}>
-                        {booking.status === "accepted" ? <CheckCircle className="w-3 h-3" /> : <XCircle className="w-3 h-3" />}
-                        {booking.status === "accepted" ? "Accepted" : "Declined"}
-                      </span>
-                    </div>
-                  )}
-                </CardContent>
-              </Card>
-            ))}
-          </div>
-        )}
-      </motion.div>
+                );
+              })}
+            </div>
+          )}
+        </section>
 
-      {/* Browse Events for Artists */}
-      <motion.div variants={item}>
-        <div className="flex items-center justify-between mb-3">
-          <h2 className="font-display text-base sm:text-lg font-semibold">Upcoming Events</h2>
-          <Link to="/dashboard/browse-events" className="text-xs text-primary font-medium hover:underline">Browse all</Link>
+        {/* Upcoming gigs */}
+        <aside>
+          <h2 className="mb-3 font-display text-lg font-semibold">Upcoming gigs</h2>
+          <div className="rounded-3xl border border-border/60 bg-card p-4">
+            {upcomingGigs.length === 0 ? (
+              <div className="py-8 text-center">
+                <CalendarDays className="mx-auto mb-2 h-8 w-8 text-muted-foreground/40" />
+                <p className="text-sm text-muted-foreground">Accepted bookings with a date show up here.</p>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {upcomingGigs.slice(0, 5).map((b) => {
+                  const d = new Date(b.event_date);
+                  return (
+                    <div key={b.id} className="flex items-center gap-3">
+                      <div className="flex h-12 w-12 shrink-0 flex-col items-center justify-center rounded-xl bg-primary/10 text-primary">
+                        <span className="text-[10px] font-semibold uppercase">{format(d, "MMM")}</span>
+                        <span className="font-display text-lg font-bold leading-none">{format(d, "d")}</span>
+                      </div>
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-semibold">{b.event_name}</p>
+                        <p className="truncate text-xs text-muted-foreground">{b.venue || format(d, "EEEE")}</p>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </aside>
+      </div>
+
+      {/* Events */}
+      <section>
+        <div className="mb-3 flex items-center justify-between">
+          <h2 className="font-display text-lg font-semibold">Events happening soon</h2>
+          <Link to="/dashboard/browse-events" className="flex items-center gap-1 text-xs font-medium text-primary hover:underline">Browse all <ArrowRight className="h-3 w-3" /></Link>
         </div>
         {events.length === 0 ? (
-          <Card className="border-dashed border-2 border-border/60 bg-muted/30">
-            <CardContent className="p-6 text-center">
-              <Ticket className="w-8 h-8 text-muted-foreground/40 mx-auto mb-2" />
-              <p className="text-sm text-muted-foreground">No upcoming events</p>
-            </CardContent>
-          </Card>
+          <div className="rounded-3xl border border-dashed border-border/60 py-10 text-center">
+            <Ticket className="mx-auto mb-2 h-8 w-8 text-muted-foreground/40" />
+            <p className="text-sm text-muted-foreground">No upcoming events</p>
+          </div>
         ) : (
-          <div className="space-y-3">
-            {events.map((event) => {
-              const cheapest = event.ticket_types?.map((t: any) => t.price).filter((p: number) => p > 0).sort((a: number, b: number) => a - b)[0];
-              return (
-                <div key={event.id} className="flex items-center gap-3">
-                  <Link to={`/dashboard/event/${event.id}`} className="flex-1">
-                    <Card className="border-border/40 hover:shadow-md transition-all duration-200 group cursor-pointer">
-                      <CardContent className="p-3 flex items-center gap-3">
-                        <div className="w-12 h-12 rounded-xl overflow-hidden shrink-0">
-                          {event.banner_url ? (
-                            <img src={event.banner_url} alt={event.title} className="w-full h-full object-cover" />
-                          ) : (
-                            <div className="w-full h-full bg-gradient-to-br from-primary/10 to-accent flex items-center justify-center">
-                              <Ticket className="w-5 h-5 text-primary" />
-                            </div>
-                          )}
-                        </div>
-                        <div className="flex-1 min-w-0">
-                          <p className="font-semibold text-sm truncate">{event.title}</p>
-                          <div className="flex items-center gap-2 text-[11px] text-muted-foreground mt-0.5">
-                            <span>{format(new Date(event.date), "MMM d, yyyy")}</span>
-                            {event.venue && <span className="flex items-center gap-0.5"><MapPin className="w-3 h-3" /> {event.venue}</span>}
-                          </div>
-                        </div>
-                        <div className="text-right shrink-0">
-                          <p className="text-xs font-bold text-primary">{cheapest ? `₦${cheapest.toLocaleString()}` : "Free"}</p>
-                          <ArrowRight className="w-4 h-4 text-muted-foreground group-hover:text-primary transition-colors ml-auto" />
-                        </div>
-                      </CardContent>
-                    </Card>
-                  </Link>
-                  <button onClick={() => handleShare(event)} className="shrink-0 w-8 h-8 rounded-full bg-muted hover:bg-muted-foreground/10 flex items-center justify-center transition-colors">
-                    <Share2 className="w-3.5 h-3.5 text-muted-foreground" />
-                  </button>
-                </div>
-              );
-            })}
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            {events.map((e) => <EventCard key={e.id} event={e} />)}
           </div>
         )}
-      </motion.div>
-
-      <motion.div variants={item}>
-        <Card className="border-primary/20 bg-gradient-to-br from-primary/5 to-accent/30">
-          <CardContent className="p-4">
-            <div className="flex items-start gap-3">
-              <div className="w-8 h-8 rounded-full bg-primary/10 flex items-center justify-center shrink-0">
-                <TrendingUp className="w-4 h-4 text-primary" />
-              </div>
-              <div>
-                <p className="font-semibold text-sm mb-1">Boost Your Profile</p>
-                <p className="text-xs text-muted-foreground leading-relaxed">
-                  Complete your profile, add performance videos, and update your services to get more booking requests.
-                </p>
-                <Link to="/dashboard/profile" className="text-xs text-primary font-medium hover:underline mt-2 inline-block">
-                  Update Profile →
-                </Link>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-      </motion.div>
+      </section>
     </div>
   );
 };

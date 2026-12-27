@@ -7,6 +7,9 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Calendar, MapPin, Minus, Plus, Ticket, ShieldCheck, CreditCard, Share2, X, Info } from "lucide-react";
+import EventBanner from "@/components/EventBanner";
+import TicketGuide from "@/components/TicketGuide";
+import { startTicketPayment } from "@/lib/payments";
 import { motion } from "framer-motion";
 import { format } from "date-fns";
 import { toast } from "@/hooks/use-toast";
@@ -35,8 +38,9 @@ const EventCheckout = () => {
         setEvent(data);
         const types = data.ticket_types || [];
         setTicketTypes(types);
+        // Nothing is selected until the buyer picks tickets.
         const defaultQty: Record<string, number> = {};
-        types.forEach((t: any) => { defaultQty[t.id] = 1; });
+        types.forEach((t: any) => { defaultQty[t.id] = 0; });
         setQuantities(defaultQty);
       }
       setLoading(false);
@@ -44,10 +48,12 @@ const EventCheckout = () => {
     if (id) fetchEvent();
   }, [id]);
 
+  const MAX_PER_ORDER = 20;
   const updateQty = (ticketId: string, delta: number) => {
     setQuantities((prev) => {
       const current = prev[ticketId] || 0;
-      const newVal = Math.max(0, current + delta);
+      const totalOthers = Object.entries(prev).reduce((s, [k, v]) => (k === ticketId ? s : s + v), 0);
+      const newVal = Math.max(0, Math.min(current + delta, MAX_PER_ORDER - totalOthers));
       return { ...prev, [ticketId]: newVal };
     });
   };
@@ -69,91 +75,33 @@ const EventCheckout = () => {
     }
   };
 
-  // --- NEW: DIRECT FREE TICKET CLAIM ---
+  // Free tickets: the server checks they really are free and in stock.
   const handleFreeTicket = async () => {
     if (!user || !event) return;
     setPurchasing(true);
-    
     try {
-      const generateTicketCode = () => {
-        const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-        let code = "TKT-";
-        for (let i = 0; i < 8; i++) code += chars.charAt(Math.floor(Math.random() * chars.length));
-        return code;
-      };
-
-      for (const t of selectedTickets) {
-        const qty = quantities[t.id];
-        
-        for (let i = 0; i < qty; i++) {
-          const { error } = await supabase.from("orders").insert({
-            user_id: user.id,
-            event_id: event.id,
-            ticket_type_id: t.id,
-            quantity: 1,
-            total_amount: 0,
-            status: "confirmed",
-            payment_method: "free_claim",
-            payment_reference: `FREE-${Date.now()}-${i}`,
-            qr_code: crypto.randomUUID(),
-            ticket_code: generateTicketCode(),
-          });
-
-          if (error) throw error;
-        }
-        
-        // Update ticket availability
-        await supabase.rpc("increment_sold", { _ticket_type_id: t.id, _qty: qty });
-      }
-
+      const items = selectedTickets.map((t) => ({ ticket_type_id: t.id, quantity: quantities[t.id] }));
+      const { error } = await supabase.rpc("claim_free_tickets" as any, { _event_id: event.id, _items: items } as any);
+      if (error) throw error;
       toast({ title: "Ticket claimed!", description: "Your free ticket is ready." });
-      navigate("/dashboard/tickets"); // Adjust if your route is /dashboard/my-tickets
-      
+      navigate("/dashboard/tickets");
     } catch (err: any) {
       console.error("Free ticket error:", err);
-      toast({ title: "Error", description: err.message, variant: "destructive" });
+      toast({ title: "Could not claim ticket", description: err.message, variant: "destructive" });
     } finally {
       setPurchasing(false);
     }
   };
 
+  // Paid tickets: the server works out the price and starts Paystack.
   const handlePurchase = async () => {
     if (!user || !event) return;
     setPurchasing(true);
     try {
-      const { data: { session } } = await supabase.auth.getSession();
-      const email = session?.user?.email;
-      if (!email) throw new Error("No email found for your account");
-
-      const tickets = selectedTickets.map(t => ({
-        ticket_type_id: t.id,
-        quantity: quantities[t.id],
-        total: quantities[t.id] * Number(t.price),
-      }));
-
-      const funcUrl = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/paystack?action=initialize`;
-      const res = await fetch(funcUrl, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${session?.access_token}`,
-        },
-        body: JSON.stringify({
-          email,
-          amount: total,
-          callback_url: `${window.location.origin}/dashboard/payment-callback`,
-          metadata: {
-            user_id: user.id, // Ensures webhook creates the ticket correctly
-            event_id: event.id,
-            event_title: event.title,
-            tickets,
-          },
-        }),
-      });
-
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Failed to initialize payment");
-      window.location.href = data.authorization_url;
+      await startTicketPayment(
+        event.id,
+        selectedTickets.map((t) => ({ ticket_type_id: t.id, quantity: quantities[t.id] })),
+      );
     } catch (err: any) {
       toast({ title: "Payment Error", description: err.message, variant: "destructive" });
       setPurchasing(false);
@@ -173,13 +121,12 @@ const EventCheckout = () => {
       <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="max-w-4xl mx-auto">
         
         {event.banner_url && (
-          <div className="relative rounded-2xl overflow-hidden mb-4 cursor-pointer" onClick={() => setImageOpen(true)}>
-            <img
-              src={event.banner_url}
-              alt={event.title}
-              className="w-full h-40 sm:h-56 object-cover object-top hover:scale-105 transition-transform duration-300"
-            />
-          </div>
+          <EventBanner
+            src={event.banner_url}
+            alt={event.title}
+            onClick={() => setImageOpen(true)}
+            className="mb-4 rounded-2xl aspect-[16/9] max-h-[460px] w-full"
+          />
         )}
 
         <Card className="mb-6 border-border/40">
@@ -212,6 +159,12 @@ const EventCheckout = () => {
             </div>
           </DialogContent>
         </Dialog>
+
+        <TicketGuide
+          step={purchasing ? 3 : hasItems ? 2 : 1}
+          isFree={isFreeOrder}
+          className="mb-6"
+        />
 
         <div className="grid grid-cols-1 lg:grid-cols-5 gap-6">
           <div className="lg:col-span-3 space-y-3">
@@ -270,7 +223,11 @@ const EventCheckout = () => {
                 <CardContent className="p-4 space-y-4">
                   <h3 className="font-display font-semibold text-sm">Order Summary</h3>
                   {!hasItems ? (
-                    <p className="text-xs text-muted-foreground text-center py-4">Select tickets to continue</p>
+                    <div className="text-center py-6 space-y-1">
+                      <Ticket className="w-6 h-6 text-muted-foreground/40 mx-auto" />
+                      <p className="text-xs text-muted-foreground">No tickets selected yet</p>
+                      <p className="text-[11px] text-muted-foreground/80">Tap <span className="font-semibold">+</span> next to a ticket to add it</p>
+                    </div>
                   ) : (
                     <>
                       <div className="space-y-2">

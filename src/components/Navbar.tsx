@@ -1,10 +1,11 @@
 import { useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { Menu, X, LogOut } from "lucide-react";
+import { Menu, X, LogOut, LayoutDashboard } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { motion, AnimatePresence } from "framer-motion";
 import { useAuth } from "@/contexts/AuthContext";
 import ThemeToggle from "@/components/ThemeToggle";
+import Logo from "@/components/Logo";
 
 const navLinks = [
   { label: "Home", path: "/" },
@@ -17,7 +18,7 @@ const Navbar = () => {
   const location = useLocation();
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
-  const { user, signOut } = useAuth();
+  const { user, signOut, loading } = useAuth();
 
   const handleSignOut = async () => {
     await signOut();
@@ -25,10 +26,10 @@ const Navbar = () => {
   };
 
   return (
-    <nav className="bg-nav text-nav-foreground sticky top-0 z-50">
+    <nav className="bg-nav/90 text-nav-foreground sticky top-0 z-50 backdrop-blur-md border-b border-nav-foreground/10">
       <div className="container flex items-center justify-between h-14">
-        <Link to="/" className="font-display font-bold text-lg flex items-center gap-1.5">
-          <span className="text-primary">●</span> iticket
+        <Link to="/" aria-label="iticket home" className="group">
+          <Logo markClassName="h-8 w-8 transition-transform group-hover:-rotate-3" />
         </Link>
 
         {/* Desktop links */}
@@ -53,8 +54,8 @@ const Navbar = () => {
           {user ? (
             <>
               <Link to="/dashboard">
-                <Button size="sm" variant="outline" className="rounded-full text-xs font-semibold px-5 border-primary/50 text-primary hover:bg-primary/10 hover:text-primary">
-                  Dashboard
+                <Button size="sm" className="rounded-full text-xs font-semibold px-5 gap-1.5 shadow-md shadow-primary/20">
+                  <LayoutDashboard size={14} /> Dashboard
                 </Button>
               </Link>
               <Button size="sm" variant="outline" onClick={handleSignOut} className="rounded-full text-xs font-semibold px-5 gap-1 border-primary/50 text-primary hover:bg-primary/10 hover:text-primary">
@@ -79,6 +80,13 @@ const Navbar = () => {
 
         {/* Mobile menu button */}
         <div className="flex md:hidden items-center gap-1">
+          {user && !loading && (
+            <Link to="/dashboard" aria-label="Go to dashboard">
+              <Button size="sm" className="h-8 rounded-full text-[11px] font-semibold px-3 gap-1">
+                <LayoutDashboard size={13} /> Dashboard
+              </Button>
+            </Link>
+          )}
           <ThemeToggle className="text-nav-foreground hover:bg-nav-foreground/10" />
           <button onClick={() => setOpen(!open)}>
             {open ? <X size={22} /> : <Menu size={22} />}

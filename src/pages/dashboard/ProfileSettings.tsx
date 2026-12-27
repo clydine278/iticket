@@ -1,542 +1,430 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Link } from "react-router-dom";
+import { AnimatePresence, motion } from "framer-motion";
+import { toast } from "sonner";
 import { useAuth } from "@/contexts/AuthContext";
 import { supabase } from "@/integrations/supabase/client";
 import DashboardLayout from "@/layouts/DashboardLayout";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Progress } from "@/components/ui/progress";
 import { Textarea } from "@/components/ui/textarea";
-import { Avatar, AvatarFallback } from "@/components/ui/avatar";
-import { Badge } from "@/components/ui/badge";
-import { User, Mail, Phone, MapPin, Globe, Music, Briefcase, Save, Sparkles, Facebook, Instagram, Twitter, Video, ChevronDown, ChevronUp, Check, Camera, Landmark } from "lucide-react";
+import { Progress } from "@/components/ui/progress";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { toast } from "sonner";
-import { motion, AnimatePresence } from "framer-motion";
 import { useR2Upload } from "@/hooks/use-r2-upload";
 import { nigerianStates } from "@/lib/nigerianStates";
 import { countries } from "@/lib/countries";
+import { cn } from "@/lib/utils";
+import {
+  User, Mail, Phone, MapPin, Globe, Briefcase, Sparkles, Camera, Landmark, Instagram, Facebook, Twitter,
+  Youtube, Music2, PlayCircle, X, Plus, Loader2, Save, Eye, Images, Mic2, AtSign, Undo2,
+} from "lucide-react";
 
-const TikTokIcon = () => (
-  <svg viewBox="0 0 24 24" className="w-3.5 h-3.5" fill="currentColor">
-    <path d="M19.59 6.69a4.83 4.83 0 0 1-3.77-4.25V2h-3.45v13.67a2.89 2.89 0 0 1-2.88 2.5 2.89 2.89 0 0 1-2.89-2.89 2.89 2.89 0 0 1 2.89-2.89c.28 0 .54.04.79.1v-3.5a6.37 6.37 0 0 0-.79-.05A6.34 6.34 0 0 0 3.15 15a6.34 6.34 0 0 0 6.34 6.34 6.34 6.34 0 0 0 6.34-6.34V8.51a8.27 8.27 0 0 0 4.76 1.5v-3.4a4.85 4.85 0 0 1-1-.08z"/>
-  </svg>
-);
+const ARTIST_CATEGORIES = ["Singer", "Rapper", "DJ", "Producer", "Dancer", "Comedian", "MC/Host", "Band", "Drummer", "Keyboardist",
+  "Guitarist", "Bassist", "Saxophonist", "Trumpeter", "Violinist", "Spoken Word", "Poet", "Model", "Other"];
+
+const SOCIALS = [
+  { key: "instagram", label: "Instagram", icon: Instagram, placeholder: "@yourhandle" },
+  { key: "tiktok", label: "TikTok", icon: Music2, placeholder: "@yourhandle" },
+  { key: "twitter", label: "X / Twitter", icon: Twitter, placeholder: "@yourhandle" },
+  { key: "facebook", label: "Facebook", icon: Facebook, placeholder: "facebook.com/yourpage" },
+  { key: "youtube", label: "YouTube", icon: Youtube, placeholder: "youtube.com/@channel" },
+  { key: "website", label: "Website", icon: Globe, placeholder: "yoursite.com" },
+];
+
+const MAX_GALLERY = 6;
+const MAX_VIDEOS = 3;
 
 const ProfileSettings = () => {
   const { user } = useAuth();
-  const { upload: uploadAvatar, uploading: avatarUploading, progress: avatarProgress } = useR2Upload();
+  const { upload, uploading, progress } = useR2Upload();
   const [profile, setProfile] = useState<any>(null);
+  const [saved, setSaved] = useState<string>("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [expandedSocials, setExpandedSocials] = useState<Record<string, boolean>>({});
-  const [expandedVideos, setExpandedVideos] = useState<Record<string, boolean>>({});
+  const [uploadSlot, setUploadSlot] = useState<string | null>(null);
+  const [serviceDraft, setServiceDraft] = useState("");
+  const avatarInput = useRef<HTMLInputElement>(null);
+  const galleryInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (user) fetchProfile();
+    if (!user) return;
+    supabase.from("profiles").select("*").eq("id", user.id).single().then(({ data }) => {
+      setProfile(data);
+      setSaved(JSON.stringify(data));
+      setLoading(false);
+    });
   }, [user]);
 
-  const fetchProfile = async () => {
-    const { data } = await supabase
-      .from("profiles")
-      .select("*")
-      .eq("id", user!.id)
-      .single();
-    setProfile(data);
-    setLoading(false);
-  };
-  
+  const dirty = useMemo(() => !!profile && JSON.stringify(profile) !== saved, [profile, saved]);
+
+  // Warn before leaving with unsaved changes.
+  useEffect(() => {
+    if (!dirty) return;
+    const h = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ""; };
+    window.addEventListener("beforeunload", h);
+    return () => window.removeEventListener("beforeunload", h);
+  }, [dirty]);
+
+  const update = (field: string, value: any) => setProfile((p: any) => ({ ...p, [field]: value }));
+  const updateSocial = (key: string, value: string) => setProfile((p: any) => ({ ...p, social_links: { ...(p.social_links || {}), [key]: value } }));
+
+  const accountType = profile?.account_type || "personal";
+  const isArtist = accountType === "artist";
+  const gallery: string[] = (profile?.gallery_images || []).filter(Boolean);
+  const videos: string[] = profile?.video_urls?.length ? profile.video_urls : [""];
+  const services: string[] = profile?.services || [];
+
   const handleSave = async () => {
+    if (!user || !profile) return;
     setSaving(true);
-    const accountType = profile?.account_type || "personal";
-    
+    const clean = (v: any) => (typeof v === "string" ? v.trim() || null : v ?? null);
     const updates: Record<string, any> = {
-      full_name: profile?.full_name || null,
-      username: profile?.username || null,
-      phone: profile?.phone || null,
-      city: profile?.city || null,
-      country: profile?.country || null,
-      bio: profile?.bio || null,
-      booking_price: profile?.booking_price || null,
-      social_links: profile?.social_links || {},
-      video_urls: profile?.video_urls || [],
-      avatar_url: profile?.avatar_url || null,
-      artist_category: profile?.artist_category || null,
-      bank_name: profile?.bank_name || null,
-      bank_account_name: profile?.bank_account_name || null,
-      bank_account_number: profile?.bank_account_number || null,
+      full_name: clean(profile.full_name),
+      username: clean(profile.username),
+      phone: clean(profile.phone),
+      city: clean(profile.city),
+      country: clean(profile.country),
+      bio: clean(profile.bio),
+      avatar_url: clean(profile.avatar_url),
+      bank_name: clean(profile.bank_name),
+      bank_account_name: clean(profile.bank_account_name),
+      bank_account_number: clean(profile.bank_account_number),
+      social_links: Object.fromEntries(Object.entries(profile.social_links || {}).filter(([, v]) => String(v || "").trim())),
+      updated_at: new Date().toISOString(),
     };
-    
-    if (accountType === "artist") {
-      updates.stage_name = profile?.stage_name || null;
-      updates.services = profile?.services?.length ? profile.services : null;
-    } else if (accountType === "organizer") {
-      updates.services = profile?.services?.length ? profile.services : null;
+    if (isArtist) {
+      updates.stage_name = clean(profile.stage_name);
+      updates.booking_price = clean(profile.booking_price);
+      updates.artist_category = clean(profile.artist_category);
+      updates.gallery_images = gallery;
+      updates.video_urls = (profile.video_urls || []).map((v: string) => v.trim()).filter(Boolean);
     }
-    
-    const { error } = await supabase
-      .from("profiles")
-      .update(updates as any)
-      .eq("id", user!.id);
-      
+    if (isArtist || accountType === "organizer") updates.services = services.length ? services : null;
+
+    const { error } = await supabase.from("profiles").update(updates as any).eq("id", user.id);
     setSaving(false);
-    if (error) toast.error(error.message);
-    else toast.success("Profile updated!");
+    if (error) { toast.error(error.message); return; }
+    const next = { ...profile, ...updates };
+    setProfile(next);
+    setSaved(JSON.stringify(next));
+    toast.success("Profile saved");
   };
 
-  const update = (field: string, value: any) =>
-    setProfile((p: any) => ({ ...p, [field]: value }));
-
-  const updateSocial = (platform: string, value: string) =>
-    setProfile((p: any) => ({
-      ...p,
-      social_links: { ...(p.social_links || {}), [platform]: value },
-    }));
-
-  const updateVideo = (index: number, value: string) =>
-    setProfile((p: any) => {
-      const urls = [...(p.video_urls || ["", "", ""])];
-      urls[index] = value;
-      return { ...p, video_urls: urls };
-    });
-
-  const handleAvatarFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const uploadImage = async (file: File, folder: string, slot: string) => {
+    setUploadSlot(slot);
     try {
-      const url = await uploadAvatar(file, { folder: "avatars", maxSizeMB: 5, acceptedTypes: ["image/"] });
-      if (url) update("avatar_url", url);
+      return await upload(file, { folder, maxSizeMB: 5, acceptedTypes: ["image/"] });
     } catch (err: any) {
       toast.error(err.message);
+      return null;
+    } finally {
+      setUploadSlot(null);
     }
-    e.target.value = "";
   };
 
-  if (loading) {
+  const onAvatar = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    const url = await uploadImage(file, "avatars", "avatar");
+    if (url) update("avatar_url", url);
+  };
+
+  const onGallery = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []).slice(0, MAX_GALLERY - gallery.length);
+    e.target.value = "";
+    for (const file of files) {
+      const url = await uploadImage(file, "gallery", "gallery");
+      if (url) setProfile((p: any) => ({ ...p, gallery_images: [...(p.gallery_images || []).filter(Boolean), url] }));
+    }
+  };
+
+  const addService = () => {
+    const parts = serviceDraft.split(",").map((s) => s.trim()).filter(Boolean);
+    if (!parts.length) return;
+    update("services", [...new Set([...services, ...parts])]);
+    setServiceDraft("");
+  };
+
+  if (loading || !profile) {
     return (
       <DashboardLayout>
-        <div className="flex justify-center py-12">
-          <div className="animate-spin rounded-full h-6 w-6 border-b-2 border-primary" />
+        <div className="mx-auto max-w-5xl space-y-4">
+          <div className="h-40 animate-pulse rounded-3xl bg-muted/50" />
+          <div className="h-72 animate-pulse rounded-3xl bg-muted/50" />
         </div>
       </DashboardLayout>
     );
   }
 
-  const accountType = profile?.account_type || "personal";
-  const initials = (profile?.full_name || profile?.username || "U").slice(0, 2).toUpperCase();
-  const socialLinks = profile?.social_links || {};
-  const videoUrls = profile?.video_urls || [];
+  const initials = (profile.stage_name || profile.full_name || profile.username || "U").slice(0, 2).toUpperCase();
+  const sections = [
+    { id: "basics", label: "Basics", icon: User },
+    { id: "location", label: "Location", icon: MapPin },
+    ...(isArtist ? [
+      { id: "performer", label: "Performer", icon: Mic2 },
+      { id: "gallery", label: "Gallery", icon: Images },
+      { id: "videos", label: "Videos", icon: PlayCircle },
+      { id: "socials", label: "Socials", icon: AtSign },
+    ] : []),
+    ...(accountType === "organizer" ? [{ id: "organizer", label: "Organizer", icon: Briefcase }] : []),
+    { id: "payout", label: "Payout", icon: Landmark },
+  ];
 
   return (
     <DashboardLayout>
-      <div className="max-w-3xl mx-auto space-y-6">
-        <h1 className="font-display text-xl sm:text-2xl font-bold tracking-tight">Profile Settings</h1>
+      <div className="mx-auto max-w-5xl pb-28">
+        <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <h1 className="font-display text-2xl font-bold sm:text-3xl">Profile settings</h1>
+            <p className="mt-1 text-sm text-muted-foreground">
+              {isArtist ? "This is what organizers see when they look you up." : "Your details on iticket."}
+            </p>
+          </div>
+          {isArtist && (
+            <Button asChild variant="outline" className="gap-2 rounded-xl">
+              <Link to={`/dashboard/artist/${user?.id}`}><Eye className="h-4 w-4" /> View public profile</Link>
+            </Button>
+          )}
+        </div>
 
-        {/* Profile Header Card */}
-        <Card className="border-border/40 overflow-hidden">
-          <div className="h-20 bg-gradient-to-r from-primary/20 via-accent/10 to-primary/5" />
-          <CardContent className="p-5 -mt-10">
-            <div className="flex flex-col sm:flex-row sm:items-end gap-4">
-              <div className="relative pb-4">
-                {profile?.avatar_url ? (
-                  <div className="h-20 w-20 rounded-full ring-4 ring-background shadow-lg overflow-hidden relative group cursor-pointer" onClick={() => document.getElementById('avatar-upload')?.click()}>
-                    <img src={profile.avatar_url} alt="Avatar" className="w-full h-full object-cover" />
-                    <div className="absolute inset-0 bg-foreground/60 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-background text-xs">Change</div>
-                  </div>
-                ) : (
-                  <Avatar className="h-20 w-20 ring-4 ring-background shadow-lg cursor-pointer" onClick={() => document.getElementById('avatar-upload')?.click()}>
-                    <AvatarFallback className="bg-gradient-to-br from-primary to-accent text-primary-foreground text-xl font-bold">
-                      {initials}
-                    </AvatarFallback>
-                  </Avatar>
-                )}
-                <input id="avatar-upload" type="file" accept="image/*" className="hidden" onChange={handleAvatarFile} />
-                <button
-                  type="button"
-                  disabled={avatarUploading}
-                  onClick={() => document.getElementById('avatar-upload')?.click()}
-                  className="absolute -bottom-1 left-1/2 inline-flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-border bg-background px-2.5 py-1 text-[10px] font-medium text-foreground shadow-sm transition-colors hover:bg-muted disabled:pointer-events-none disabled:opacity-70"
-                >
-                  <Camera className="w-3 h-3 text-primary" />
-                  {avatarUploading ? "Uploading..." : profile?.avatar_url ? "Change photo" : "Add a photo"}
-                </button>
-                {avatarUploading && (
-                  <div className="mt-6 w-28 space-y-1">
-                    <Progress value={avatarProgress} className="h-1.5" />
-                    <span className="block text-center text-[10px] text-muted-foreground">{avatarProgress}% uploading...</span>
-                  </div>
-                )}
+        {/* Identity card */}
+        <div className="relative mb-6 overflow-hidden rounded-3xl border border-border/60 bg-card">
+          <div className="h-24 bg-gradient-to-r from-primary/30 via-violet-500/20 to-sky-500/10 sm:h-28" />
+          <div className="flex flex-col gap-4 px-5 pb-5 sm:flex-row sm:items-end">
+            <button type="button" onClick={() => avatarInput.current?.click()} disabled={uploading}
+              className="group relative -mt-12 h-24 w-24 shrink-0 overflow-hidden rounded-3xl bg-muted ring-4 ring-card sm:h-28 sm:w-28">
+              {profile.avatar_url ? <img src={profile.avatar_url} alt="" className="h-full w-full object-cover" /> :
+                <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-primary to-orange-600 font-display text-2xl font-bold text-white">{initials}</div>}
+              <div className="absolute inset-0 flex items-center justify-center bg-black/50 text-white opacity-0 transition-opacity group-hover:opacity-100">
+                {uploadSlot === "avatar" ? <Loader2 className="h-6 w-6 animate-spin" /> : <Camera className="h-6 w-6" />}
               </div>
-              <div className="flex-1 min-w-0">
-                <h2 className="text-lg font-bold truncate">{profile?.full_name || "—"}</h2>
-                <div className="flex flex-wrap items-center gap-2 mt-1">
-                  <Badge variant="secondary" className="capitalize text-xs">
-                    {accountType === "artist" && <Sparkles className="w-3 h-3 mr-1" />}
-                    {accountType === "organizer" && <Briefcase className="w-3 h-3 mr-1" />}
-                    {accountType === "personal" && <User className="w-3 h-3 mr-1" />}
-                    {accountType}
-                  </Badge>
-                  {profile?.email && (
-                    <span className="text-xs text-muted-foreground flex items-center gap-1">
-                      <Mail className="w-3 h-3" /> {profile.email}
-                    </span>
-                  )}
-                </div>
+              {uploadSlot === "avatar" && <div className="absolute inset-x-2 bottom-2"><Progress value={progress} className="h-1" /></div>}
+            </button>
+            <input ref={avatarInput} type="file" accept="image/*" className="hidden" onChange={onAvatar} />
+            <div className="min-w-0 flex-1">
+              <p className="truncate font-display text-xl font-bold">{(isArtist && profile.stage_name) || profile.full_name || "Your name"}</p>
+              <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                <span className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2.5 py-0.5 font-semibold capitalize text-primary">
+                  {isArtist ? <Sparkles className="h-3 w-3" /> : accountType === "organizer" ? <Briefcase className="h-3 w-3" /> : <User className="h-3 w-3" />}
+                  {isArtist ? "Entertainer" : accountType}
+                </span>
+                {profile.email && <span className="flex items-center gap-1"><Mail className="h-3 w-3" />{profile.email}</span>}
               </div>
             </div>
-          </CardContent>
-        </Card>
+            <Button type="button" variant="outline" size="sm" onClick={() => avatarInput.current?.click()} disabled={uploading} className="gap-1.5 rounded-full">
+              <Camera className="h-3.5 w-3.5" /> {profile.avatar_url ? "Change photo" : "Add photo"}
+            </Button>
+          </div>
+        </div>
 
-        {/* Basic Info */}
-        <Card className="border-border/40">
-          <CardHeader className="pb-3">
-            <CardTitle className="text-sm font-display flex items-center gap-2">
-              <User className="w-4 h-4 text-primary" /> Basic Information
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <Field label="Full Name" icon={<User className="w-3.5 h-3.5" />} value={profile?.full_name || ""} onChange={(v) => update("full_name", v)} />
-              <Field label="Username" icon={<User className="w-3.5 h-3.5" />} value={profile?.username || ""} onChange={(v) => update("username", v)} />
-              <Field label="Email" icon={<Mail className="w-3.5 h-3.5" />} value={profile?.email || ""} disabled />
-              <Field label="Phone" icon={<Phone className="w-3.5 h-3.5" />} value={profile?.phone || ""} onChange={(v) => update("phone", v)} placeholder="+234..." />
+        <div className="grid gap-6 lg:grid-cols-[200px_minmax(0,1fr)]">
+          {/* Section nav */}
+          <nav className="hidden lg:block">
+            <div className="sticky top-4 space-y-1">
+              {sections.map((s) => (
+                <a key={s.id} href={`#${s.id}`} className="flex items-center gap-2.5 rounded-xl px-3 py-2 text-sm text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground">
+                  <s.icon className="h-4 w-4" /> {s.label}
+                </a>
+              ))}
             </div>
-          </CardContent>
-        </Card>
+          </nav>
 
-        {/* Location */}
-        <Card className="border-border/40">
-          <CardHeader className="pb-3">
-            <CardTitle className="text-sm font-display flex items-center gap-2">
-              <MapPin className="w-4 h-4 text-primary" /> Location
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="text-xs font-medium text-muted-foreground mb-1.5 flex items-center gap-1.5">
-                  <MapPin className="w-3.5 h-3.5" /> State
+          <div className="space-y-6">
+            <Section id="basics" icon={User} title="Basics">
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field label="Full name" value={profile.full_name} onChange={(v) => update("full_name", v)} />
+                <Field label="Username" value={profile.username} onChange={(v) => update("username", v.replace(/\s/g, "").toLowerCase())} prefix="@" />
+                <Field label="Email" value={profile.email} disabled hint="Contact support to change your email." />
+                <Field label="Phone" value={profile.phone} onChange={(v) => update("phone", v)} placeholder="+234…" icon={Phone} />
+              </div>
+              <div className="mt-4">
+                <label className="mb-1.5 flex items-center justify-between text-xs font-medium text-muted-foreground">
+                  <span>{isArtist ? "Bio" : "About you"}</span>
+                  <span>{(profile.bio || "").length}/600</span>
                 </label>
-                <Select value={profile?.city || ""} onValueChange={(v) => update("city", v)}>
-                  <SelectTrigger className="h-10 text-sm">
-                    <SelectValue placeholder="Select state" />
-                  </SelectTrigger>
-                  <SelectContent className="max-h-60">
-                    {nigerianStates.map((s) => (
-                      <SelectItem key={s} value={s}>{s}</SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                <Textarea value={profile.bio || ""} maxLength={600} onChange={(e) => update("bio", e.target.value)} className="min-h-[120px] text-sm"
+                  placeholder={isArtist ? "Your sound, your experience, notable shows… Organizers read this first." : "A little about yourself"} />
               </div>
-              <div>
-                <label className="text-xs font-medium text-muted-foreground mb-1.5 flex items-center gap-1.5">
-                  <Globe className="w-3.5 h-3.5" /> Country
-                </label>
-                <Select value={profile?.country || ""} onValueChange={(v) => update("country", v)}>
-                  <SelectTrigger className="h-10 text-sm">
-                    <SelectValue placeholder="Select country" />
-                  </SelectTrigger>
-                  <SelectContent className="max-h-60">
-                    {countries.map((c) => (
-                      <SelectItem key={c} value={c}>{c}</SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
+            </Section>
 
-        {/* Bank Account Details */}
-        <Card className="border-border/40">
-          <CardHeader className="pb-3">
-            <CardTitle className="text-sm font-display flex items-center gap-2">
-              <Landmark className="w-4 h-4 text-primary" /> Bank Account
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <Field label="Bank Name" icon={<Landmark className="w-3.5 h-3.5" />} value={profile?.bank_name || ""} onChange={(v) => update("bank_name", v)} placeholder="e.g. GTBank" />
-              <Field label="Account Name" icon={<User className="w-3.5 h-3.5" />} value={profile?.bank_account_name || ""} onChange={(v) => update("bank_account_name", v)} placeholder="Account holder name" />
-              <Field label="Account Number" icon={<Landmark className="w-3.5 h-3.5" />} value={profile?.bank_account_number || ""} onChange={(v) => update("bank_account_number", v)} placeholder="0123456789" />
-            </div>
-          </CardContent>
-        </Card>
-
-        {/* Artist-specific fields */}
-        {accountType === "artist" && (
-          <>
-            <Card className="border-border/40">
-              <CardHeader className="pb-3">
-                <CardTitle className="text-sm font-display flex items-center gap-2">
-                  <Globe className="w-4 h-4 text-primary" /> Gallery Photos
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-6">
-                <div className="space-y-3">
-                  <label className="text-xs font-medium text-muted-foreground flex items-center gap-1.5">
-                    <Camera className="w-3.5 h-3.5" /> Gallery Photos (3 max)
-                  </label>
-                  <div className="grid grid-cols-3 gap-3">
-                    {[0, 1, 2].map((index) => {
-                      const galleryImages = profile?.gallery_images || [];
-                      const imageUrl = galleryImages[index];
-                      return (
-                        <div key={index} className="relative aspect-square rounded-lg border border-border/50 overflow-hidden bg-muted/30 group">
-                          {imageUrl ? (
-                            <>
-                              <img src={imageUrl} alt={`Gallery ${index + 1}`} className="w-full h-full object-cover" />
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const newImages = [...galleryImages];
-                                  newImages.splice(index, 1);
-                                  update("gallery_images", newImages);
-                                }}
-                                className="absolute top-1 right-1 p-1 rounded-full bg-destructive/90 text-destructive-foreground opacity-0 group-hover:opacity-100 transition-opacity"
-                              >
-                                <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                                </svg>
-                              </button>
-                            </>
-                          ) : (
-                            <button
-                              type="button"
-                              disabled={avatarUploading}
-                              onClick={() => document.getElementById(`gallery-upload-${index}`)?.click()}
-                              className="w-full h-full flex flex-col items-center justify-center gap-1.5 text-muted-foreground hover:text-foreground hover:bg-muted/50 transition-colors"
-                            >
-                              <Camera className="w-6 h-6" />
-                              <span className="text-[10px]">Add Photo</span>
-                            </button>
-                          )}
-                          <input 
-                            id={`gallery-upload-${index}`} 
-                            type="file" 
-                            accept="image/*" 
-                            className="hidden" 
-                            onChange={async (e) => {
-                              const file = e.target.files?.[0];
-                              if (!file) return;
-                              try {
-                                const url = await uploadAvatar(file, { folder: "gallery", maxSizeMB: 5, acceptedTypes: ["image/"] });
-                                if (url) {
-                                  const currentImages = [...(profile?.gallery_images || [])];
-                                  currentImages[index] = url;
-                                  update("gallery_images", currentImages);
-                                }
-                              } catch (err: any) {
-                                toast.error(err.message);
-                              }
-                              e.target.value = "";
-                            }}
-                          />
-                        </div>
-                      );
-                    })}
-                  </div>
-                  {avatarUploading && (
-                    <div className="space-y-1">
-                      <Progress value={avatarProgress} className="h-1.5" />
-                      <span className="block text-center text-[10px] text-muted-foreground">{avatarProgress}% uploading...</span>
-                    </div>
-                  )}
-                </div>
-              </CardContent>
-            </Card>
-
-            <Card className="border-border/40">
-              <CardHeader className="pb-3">
-                <CardTitle className="text-sm font-display flex items-center gap-2">
-                  <Music className="w-4 h-4 text-primary" /> Artist Details
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-4">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <Field label="Stage Name" icon={<Sparkles className="w-3.5 h-3.5" />} value={profile?.stage_name || ""} onChange={(v) => update("stage_name", v)} placeholder="Your stage name" />
-                  <Field label="Booking Price" icon={<Music className="w-3.5 h-3.5" />} value={profile?.booking_price || ""} onChange={(v) => update("booking_price", v)} placeholder="e.g. ₦500,000" />
-                </div>
+            <Section id="location" icon={MapPin} title="Location">
+              <div className="grid gap-4 sm:grid-cols-2">
                 <div>
-                  <label className="text-xs font-medium text-muted-foreground mb-1.5 flex items-center gap-1.5">
-                    <Sparkles className="w-3.5 h-3.5" /> Artist Category
-                  </label>
-                  <Select value={profile?.artist_category || ""} onValueChange={(v) => update("artist_category", v)}>
-                    <SelectTrigger className="h-10 text-sm">
-                      <SelectValue placeholder="Select your category" />
-                    </SelectTrigger>
-                    <SelectContent className="max-h-60">
-                      {["Singer", "Rapper", "Drummer", "Keyboardist", "Guitarist", "Bassist", "DJ", "Producer", "Dancer", "Comedian", "Model", "MC/Host", "Saxophonist", "Trumpeter", "Violinist", "Spoken Word", "Poet", "Other"].map((cat) => (
-                        <SelectItem key={cat} value={cat}>{cat}</SelectItem>
-                      ))}
-                    </SelectContent>
+                  <label className="mb-1.5 block text-xs font-medium text-muted-foreground">State</label>
+                  <Select value={profile.city || ""} onValueChange={(v) => update("city", v)}>
+                    <SelectTrigger className="h-11"><SelectValue placeholder="Select state" /></SelectTrigger>
+                    <SelectContent className="max-h-64">{nigerianStates.map((s) => <SelectItem key={s} value={s}>{s}</SelectItem>)}</SelectContent>
                   </Select>
                 </div>
                 <div>
-                  <label className="text-xs font-medium text-muted-foreground mb-1.5 block">Services (comma-separated)</label>
-                  <Input
-                    value={(profile?.services || []).join(", ")}
-                    onChange={(e) => update("services", e.target.value.split(",").map((s: string) => s.trim()).filter(Boolean))}
-                    className="h-10 text-sm"
-                    placeholder="Live Performance, DJ Set, MC"
-                  />
+                  <label className="mb-1.5 block text-xs font-medium text-muted-foreground">Country</label>
+                  <Select value={profile.country || ""} onValueChange={(v) => update("country", v)}>
+                    <SelectTrigger className="h-11"><SelectValue placeholder="Select country" /></SelectTrigger>
+                    <SelectContent className="max-h-64">{countries.map((c) => <SelectItem key={c} value={c}>{c}</SelectItem>)}</SelectContent>
+                  </Select>
                 </div>
-              </CardContent>
-            </Card>
-
-            {/* Social Links */}
-            <Card className="border-border/40">
-              <CardHeader className="pb-3">
-                <CardTitle className="text-sm font-display flex items-center gap-2">
-                  <Globe className="w-4 h-4 text-primary" /> Social Links
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-2">
-                {[
-                  { key: "facebook", label: "Facebook", icon: <Facebook className="w-4 h-4" />, placeholder: "https://facebook.com/yourpage" },
-                  { key: "instagram", label: "Instagram", icon: <Instagram className="w-4 h-4" />, placeholder: "https://instagram.com/yourhandle" },
-                  { key: "tiktok", label: "TikTok", icon: <TikTokIcon />, placeholder: "https://tiktok.com/@yourhandle" },
-                  { key: "twitter", label: "Twitter", icon: <Twitter className="w-4 h-4" />, placeholder: "https://twitter.com/yourhandle" },
-                ].map((social) => (
-                  <div key={social.key}>
-                    <button
-                      type="button"
-                      onClick={() => setExpandedSocials(prev => ({ ...prev, [social.key]: !prev[social.key] }))}
-                      className={`w-full flex items-center gap-2 border rounded-lg px-3 py-2 text-xs transition-all ${
-                        expandedSocials[social.key] ? "border-primary/50 bg-accent/30" : "border-border/50 hover:border-primary/30"
-                      }`}
-                    >
-                      <span className="text-primary">{social.icon}</span>
-                      <span className="flex-1 text-left">{social.label}</span>
-                      {socialLinks[social.key] && <Check className="w-3 h-3 text-primary" />}
-                      {expandedSocials[social.key] ? <ChevronUp className="w-3 h-3 text-muted-foreground" /> : <ChevronDown className="w-3 h-3 text-muted-foreground" />}
-                    </button>
-                    <AnimatePresence>
-                      {expandedSocials[social.key] && (
-                        <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }} className="overflow-hidden">
-                          <Input
-                            value={socialLinks[social.key] || ""}
-                            onChange={(e) => updateSocial(social.key, e.target.value)}
-                            placeholder={social.placeholder}
-                            className="h-9 text-xs mt-1.5 border-border/50"
-                          />
-                        </motion.div>
-                      )}
-                    </AnimatePresence>
-                  </div>
-                ))}
-              </CardContent>
-            </Card>
-
-            {/* Video URLs */}
-            <Card className="border-border/40">
-              <CardHeader className="pb-3">
-                <CardTitle className="text-sm font-display flex items-center gap-2">
-                  <Video className="w-4 h-4 text-primary" /> Performance Videos
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-2">
-                {[0, 1, 2].map((i) => (
-                  <div key={i}>
-                    <button
-                      type="button"
-                      onClick={() => setExpandedVideos(prev => ({ ...prev, [i]: !prev[i] }))}
-                      className={`w-full flex items-center gap-2 border rounded-lg px-3 py-2 text-xs transition-all ${
-                        expandedVideos[i] ? "border-primary/50 bg-accent/30" : "border-border/50 hover:border-primary/30"
-                      }`}
-                    >
-                      <Video className="w-4 h-4 text-primary" />
-                      <span className="flex-1 text-left">Video {i + 1}</span>
-                      {videoUrls[i] && <Check className="w-3 h-3 text-primary" />}
-                      {expandedVideos[i] ? <ChevronUp className="w-3 h-3 text-muted-foreground" /> : <ChevronDown className="w-3 h-3 text-muted-foreground" />}
-                    </button>
-                    <AnimatePresence>
-                      {expandedVideos[i] && (
-                        <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }} className="overflow-hidden">
-                          <Input
-                            value={videoUrls[i] || ""}
-                            onChange={(e) => updateVideo(i, e.target.value)}
-                            placeholder="https://youtube.com/watch?v=... or TikTok/Instagram link"
-                            className="h-9 text-xs mt-1.5 border-border/50"
-                          />
-                        </motion.div>
-                      )}
-                    </AnimatePresence>
-                  </div>
-                ))}
-              </CardContent>
-            </Card>
-          </>
-        )}
-
-        {/* Organizer-specific fields */}
-        {accountType === "organizer" && (
-          <Card className="border-border/40">
-            <CardHeader className="pb-3">
-              <CardTitle className="text-sm font-display flex items-center gap-2">
-                <Briefcase className="w-4 h-4 text-primary" /> Organizer Details
-              </CardTitle>
-            </CardHeader>
-            <CardContent>
-              <div>
-                <label className="text-xs font-medium text-muted-foreground mb-1.5 block">Services (comma-separated)</label>
-                <Input
-                  value={(profile?.services || []).join(", ")}
-                  onChange={(e) => update("services", e.target.value.split(",").map((s: string) => s.trim()).filter(Boolean))}
-                  className="h-10 text-sm"
-                  placeholder="Concerts, Weddings, Corporate Events"
-                />
               </div>
-            </CardContent>
-          </Card>
-        )}
+            </Section>
 
-        {/* Bio */}
-        <Card className="border-border/40">
-          <CardHeader className="pb-3">
-            <CardTitle className="text-sm font-display">About</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <Textarea
-              value={profile?.bio || ""}
-              onChange={(e) => update("bio", e.target.value)}
-              className="text-sm min-h-[100px]"
-              placeholder="Tell us about yourself..."
-            />
-          </CardContent>
-        </Card>
+            {isArtist && (
+              <>
+                <Section id="performer" icon={Mic2} title="Performer details">
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <Field label="Stage name" value={profile.stage_name} onChange={(v) => update("stage_name", v)} placeholder="The name fans know" />
+                    <div>
+                      <label className="mb-1.5 block text-xs font-medium text-muted-foreground">Category</label>
+                      <Select value={profile.artist_category || ""} onValueChange={(v) => update("artist_category", v)}>
+                        <SelectTrigger className="h-11"><SelectValue placeholder="What do you do?" /></SelectTrigger>
+                        <SelectContent className="max-h-64">{ARTIST_CATEGORIES.map((c) => <SelectItem key={c} value={c}>{c}</SelectItem>)}</SelectContent>
+                      </Select>
+                    </div>
+                    <Field label="Starting price (₦)" value={profile.booking_price} inputMode="numeric"
+                      onChange={(v) => update("booking_price", v.replace(/[^\d]/g, ""))} placeholder="e.g. 150000"
+                      hint={profile.booking_price ? `Shows as "From ₦${Number(profile.booking_price).toLocaleString()}"` : "Leave empty to show \"Price on request\"."} />
+                  </div>
+                  <div className="mt-4">
+                    <label className="mb-1.5 block text-xs font-medium text-muted-foreground">Services</label>
+                    <div className="flex flex-wrap gap-2 rounded-xl border border-input bg-background p-2">
+                      {services.map((s) => (
+                        <span key={s} className="inline-flex items-center gap-1 rounded-full bg-primary/10 py-1 pl-3 pr-1.5 text-xs font-medium text-primary">
+                          {s}
+                          <button type="button" onClick={() => update("services", services.filter((x) => x !== s))} className="rounded-full p-0.5 hover:bg-primary/20" aria-label={`Remove ${s}`}><X className="h-3 w-3" /></button>
+                        </span>
+                      ))}
+                      <input value={serviceDraft} onChange={(e) => setServiceDraft(e.target.value)}
+                        onKeyDown={(e) => { if (e.key === "Enter" || e.key === ",") { e.preventDefault(); addService(); } }}
+                        onBlur={addService}
+                        placeholder={services.length ? "Add another…" : "e.g. Live band, DJ set, MC — press Enter"}
+                        className="min-w-[160px] flex-1 bg-transparent px-1 py-1 text-sm outline-none placeholder:text-muted-foreground" />
+                    </div>
+                  </div>
+                </Section>
 
-        <div className="flex justify-end pb-8">
-          <Button onClick={handleSave} disabled={saving} className="rounded-xl gap-2 px-6">
-            <Save className="w-4 h-4" />
-            {saving ? "Saving..." : "Save Changes"}
-          </Button>
+                <Section id="gallery" icon={Images} title="Gallery" aside={`${gallery.length}/${MAX_GALLERY}`}>
+                  <div className="grid grid-cols-3 gap-2 sm:gap-3">
+                    {gallery.map((src, i) => (
+                      <div key={src + i} className="group relative aspect-square overflow-hidden rounded-2xl bg-muted">
+                        <img src={src} alt="" className="h-full w-full object-cover" />
+                        {i === 0 && <span className="absolute left-2 top-2 rounded-full bg-black/60 px-2 py-0.5 text-[10px] font-semibold text-white">Cover</span>}
+                        <button type="button" onClick={() => update("gallery_images", gallery.filter((_, j) => j !== i))}
+                          className="absolute right-2 top-2 rounded-full bg-black/60 p-1.5 text-white opacity-100 transition-opacity hover:bg-destructive sm:opacity-0 sm:group-hover:opacity-100" aria-label="Remove photo">
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                    {gallery.length < MAX_GALLERY && (
+                      <button type="button" onClick={() => galleryInput.current?.click()} disabled={uploading}
+                        className="flex aspect-square flex-col items-center justify-center gap-1.5 rounded-2xl border-2 border-dashed border-border/70 text-muted-foreground transition-colors hover:border-primary/50 hover:text-primary">
+                        {uploadSlot === "gallery" ? <><Loader2 className="h-6 w-6 animate-spin" /><span className="text-[11px]">{progress}%</span></> : <><Plus className="h-6 w-6" /><span className="text-[11px] font-medium">Add photos</span></>}
+                      </button>
+                    )}
+                  </div>
+                  <input ref={galleryInput} type="file" accept="image/*" multiple className="hidden" onChange={onGallery} />
+                  <p className="mt-3 text-xs text-muted-foreground">Clear, well-lit shots of you performing work best. Up to 5 MB each.</p>
+                </Section>
+
+                <Section id="videos" icon={PlayCircle} title="Performance videos">
+                  <div className="space-y-2">
+                    {videos.map((v, i) => (
+                      <div key={i} className="flex gap-2">
+                        <Input value={v} onChange={(e) => { const next = [...videos]; next[i] = e.target.value; update("video_urls", next); }}
+                          placeholder="YouTube, TikTok or Instagram link" className="h-11" />
+                        {(videos.length > 1 || v) && (
+                          <Button type="button" variant="ghost" size="icon" className="h-11 w-11 shrink-0" onClick={() => update("video_urls", videos.filter((_, j) => j !== i))} aria-label="Remove video">
+                            <X className="h-4 w-4" />
+                          </Button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                  {videos.length < MAX_VIDEOS && (
+                    <Button type="button" variant="outline" size="sm" onClick={() => update("video_urls", [...videos, ""])} className="mt-3 gap-1.5 rounded-full">
+                      <Plus className="h-3.5 w-3.5" /> Add video
+                    </Button>
+                  )}
+                  <p className="mt-3 text-xs text-muted-foreground">YouTube links play right on your profile.</p>
+                </Section>
+
+                <Section id="socials" icon={AtSign} title="Social links">
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    {SOCIALS.map((s) => (
+                      <div key={s.key} className="relative">
+                        <s.icon className="absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                        <Input value={(profile.social_links || {})[s.key] || ""} onChange={(e) => updateSocial(s.key, e.target.value)}
+                          placeholder={`${s.label}: ${s.placeholder}`} className="h-11 pl-10" />
+                      </div>
+                    ))}
+                  </div>
+                </Section>
+              </>
+            )}
+
+            {accountType === "organizer" && (
+              <Section id="organizer" icon={Briefcase} title="Organizer details">
+                <label className="mb-1.5 block text-xs font-medium text-muted-foreground">Kinds of events you run</label>
+                <Input value={services.join(", ")} onChange={(e) => update("services", e.target.value.split(",").map((s) => s.trim()).filter(Boolean))}
+                  placeholder="Concerts, weddings, corporate events" className="h-11" />
+              </Section>
+            )}
+
+            <Section id="payout" icon={Landmark} title="Payout account" aside="Private">
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field label="Bank" value={profile.bank_name} onChange={(v) => update("bank_name", v)} placeholder="e.g. GTBank" />
+                <Field label="Account number" value={profile.bank_account_number} inputMode="numeric" onChange={(v) => update("bank_account_number", v.replace(/\D/g, "").slice(0, 10))} placeholder="10 digits" />
+                <div className="sm:col-span-2">
+                  <Field label="Account name" value={profile.bank_account_name} onChange={(v) => update("bank_account_name", v)} placeholder="As it appears at your bank" />
+                </div>
+              </div>
+              <p className="mt-3 text-xs text-muted-foreground">Used to pay you out. Only you and iticket admins can see this.</p>
+            </Section>
+          </div>
         </div>
       </div>
+
+      {/* Save bar */}
+      <AnimatePresence>
+        {dirty && (
+          <motion.div initial={{ y: 80, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: 80, opacity: 0 }}
+            className="fixed inset-x-0 bottom-4 z-40 mx-auto flex w-[calc(100%-2rem)] max-w-xl items-center gap-3 rounded-2xl border border-border/60 bg-card/95 p-3 pl-4 shadow-2xl backdrop-blur lg:pl-4">
+            <span className="flex-1 text-sm font-medium">You have unsaved changes</span>
+            <Button variant="ghost" size="sm" onClick={() => setProfile(JSON.parse(saved))} className="gap-1.5"><Undo2 className="h-3.5 w-3.5" /> Undo</Button>
+            <Button size="sm" onClick={handleSave} disabled={saving || uploading} className="gap-1.5 rounded-xl px-4">
+              {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />} Save
+            </Button>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </DashboardLayout>
   );
 };
 
-function Field({ label, icon, value, onChange, disabled, placeholder }: {
-  label: string;
-  icon: React.ReactNode;
-  value: string;
-  onChange?: (v: string) => void;
-  disabled?: boolean;
-  placeholder?: string;
+function Section({ id, icon: Icon, title, aside, children }: { id: string; icon: typeof User; title: string; aside?: string; children: React.ReactNode }) {
+  return (
+    <section id={id} className="scroll-mt-6 rounded-3xl border border-border/60 bg-card p-5 sm:p-6">
+      <div className="mb-4 flex items-center justify-between">
+        <h2 className="flex items-center gap-2 font-display text-base font-bold"><Icon className="h-4 w-4 text-primary" /> {title}</h2>
+        {aside && <span className="rounded-full bg-muted px-2.5 py-0.5 text-[11px] font-medium text-muted-foreground">{aside}</span>}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+function Field({ label, value, onChange, disabled, placeholder, hint, prefix, icon: Icon, inputMode }: {
+  label: string; value: string | null | undefined; onChange?: (v: string) => void; disabled?: boolean; placeholder?: string;
+  hint?: string; prefix?: string; icon?: typeof User; inputMode?: "numeric" | "text";
 }) {
   return (
     <div>
-      <label className="text-xs font-medium text-muted-foreground mb-1.5 flex items-center gap-1.5">
-        {icon} {label}
-      </label>
-      <Input
-        value={value}
-        onChange={onChange ? (e) => onChange(e.target.value) : undefined}
-        disabled={disabled}
-        className="h-10 text-sm"
-        placeholder={placeholder}
-      />
+      <label className="mb-1.5 block text-xs font-medium text-muted-foreground">{label}</label>
+      <div className="relative">
+        {prefix && <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-sm text-muted-foreground">{prefix}</span>}
+        {Icon && !prefix && <Icon className="absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />}
+        <Input value={value || ""} onChange={onChange ? (e) => onChange(e.target.value) : undefined} disabled={disabled}
+          placeholder={placeholder} inputMode={inputMode} className={cn("h-11", (prefix || Icon) && "pl-9")} />
+      </div>
+      {hint && <p className="mt-1 text-[11px] text-muted-foreground">{hint}</p>}
     </div>
   );
 }

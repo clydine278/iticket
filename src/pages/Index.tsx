@@ -1,303 +1,395 @@
 import { useEffect, useState } from "react";
-import { Link, useNavigate } from "react-router-dom"; // Added useNavigate
+import { Link, useNavigate } from "react-router-dom";
 import { Button } from "@/components/ui/button";
-import { Ticket, Users, Calendar, Award, Sparkles, Search, ArrowRight } from "lucide-react";
+import {
+  Ticket, Users, Calendar, Award, Sparkles, Search, ArrowRight, LayoutDashboard,
+  ShieldCheck, QrCode, Zap, MapPin, Star,
+} from "lucide-react";
 import { motion } from "framer-motion";
 import Navbar from "@/components/Navbar";
 import Footer from "@/components/Footer";
 import { supabase } from "@/integrations/supabase/client";
+import { useAuth } from "@/contexts/AuthContext";
 import { format } from "date-fns";
 import { formatPrize } from "@/lib/utils";
+import EventCard from "@/components/EventCard";
+import EventBanner from "@/components/EventBanner";
 
 const features = [
-  { icon: Ticket, title: "Buy Ticket Easily", desc: "Browse upcoming events, pick your seats, and buy tickets instantly.", cta: "Explore Events", link: "/buy-tickets" },
-  { icon: Search, title: "Discover & Book Talent", desc: "Organizers can find entertainers, compare prices, and book them instantly. Entertainers get discovered and promoted.", cta: "Explore Entertainers", link: "/book-artist" },
-  { icon: Sparkles, title: "Join a Challenge", desc: "Show off your skill, compete with others, and win prizes or event tickets.", cta: "Join Challenge", link: "/challenges" },
+  {
+    icon: Ticket,
+    title: "Tickets in seconds",
+    desc: "Browse events, pay securely with Paystack and get a QR ticket instantly.",
+    cta: "Explore events",
+    link: "/buy-tickets",
+    tone: "from-primary/20 to-orange-500/5 text-primary",
+  },
+  {
+    icon: Search,
+    title: "Book entertainers",
+    desc: "Organizers find DJs, MCs, artists and more, compare prices and book directly.",
+    cta: "Find talent",
+    link: "/book-artist",
+    tone: "from-sky-500/20 to-sky-500/5 text-sky-500",
+  },
+  {
+    icon: Sparkles,
+    title: "Win challenges",
+    desc: "Show off your skills, compete with others and win cash prizes or tickets.",
+    cta: "Join a challenge",
+    link: "/challenges",
+    tone: "from-emerald-500/20 to-emerald-500/5 text-emerald-500",
+  },
+];
+
+const steps = [
+  { icon: Search, title: "Find an event", text: "Search by name, city or category." },
+  { icon: ShieldCheck, title: "Pay securely", text: "Card, transfer or USSD via Paystack." },
+  { icon: QrCode, title: "Show your QR", text: "Scan in at the gate. That's it." },
 ];
 
 const fadeUp = {
   hidden: { opacity: 0, y: 30 },
   show: { opacity: 1, y: 0, transition: { duration: 0.5 } },
 };
-
-const stagger = {
-  hidden: {},
-  show: { transition: { staggerChildren: 0.1 } },
-};
+const stagger = { hidden: {}, show: { transition: { staggerChildren: 0.1 } } };
 
 const Index = () => {
-  const navigate = useNavigate(); // Added navigate hook
+  const navigate = useNavigate();
+  const { user, loading: authLoading } = useAuth();
   const [events, setEvents] = useState<any[]>([]);
   const [artists, setArtists] = useState<any[]>([]);
   const [challenges, setChallenges] = useState<any[]>([]);
-  const [stats, setStats] = useState({ events: 0, artists: 0, tickets: 0, challenges: 0 });
-  const [user, setUser] = useState<any>(null); // Added user state
-
-  // Fetch user on mount
-  useEffect(() => {
-    const getUser = async () => {
-      const { data: { user } } = await supabase.auth.getUser();
-      setUser(user);
-    };
-    getUser();
-  }, []);
+  const [counts, setCounts] = useState({ events: 0, artists: 0, challenges: 0 });
 
   useEffect(() => {
     const fetchAll = async () => {
-      const [evRes, arRes, chRes, ordRes] = await Promise.all([
-        supabase.from("events").select("*, ticket_types(price)").eq("status", "published").order("date", { ascending: true }).limit(3),
+      const nowIso = new Date().toISOString();
+      const [evRes, arRes, chRes, evCount, arCount, chCount] = await Promise.all([
+        supabase
+          .from("events")
+          .select("id, title, date, venue, city, category, banner_url, ticket_types(price, quantity, sold)")
+          .eq("status", "published")
+          .gte("date", nowIso)
+          .order("date", { ascending: true })
+          .limit(6),
         supabase.from("profiles").select("*").eq("account_type", "artist").eq("artist_fee_paid", true).limit(8),
         supabase.from("challenges").select("*").eq("status", "active").order("created_at", { ascending: false }).limit(3),
-        supabase.from("orders").select("quantity"),
+        supabase.from("events").select("id", { count: "exact", head: true }).eq("status", "published").gte("date", nowIso),
+        supabase.from("profiles").select("id", { count: "exact", head: true }).eq("account_type", "artist").eq("artist_fee_paid", true),
+        supabase.from("challenges").select("id", { count: "exact", head: true }).eq("status", "active"),
       ]);
       setEvents(evRes.data || []);
       setArtists(arRes.data || []);
       setChallenges(chRes.data || []);
-
-      const totalTickets = (ordRes.data || []).reduce((s: number, o: any) => s + (o.quantity || 0), 0);
-      setStats({
-        events: (evRes.data || []).length,
-        artists: (arRes.data || []).length,
-        tickets: totalTickets,
-        challenges: (chRes.data || []).length,
+      setCounts({
+        events: evCount.count ?? (evRes.data || []).length,
+        artists: arCount.count ?? (arRes.data || []).length,
+        challenges: chCount.count ?? (chRes.data || []).length,
       });
     };
     fetchAll();
   }, []);
 
   const statItems = [
-    { icon: Calendar, value: String(stats.events), label: "Active Events" },
-    { icon: Users, value: String(stats.artists), label: "Top Artists" },
-    { icon: Ticket, value: stats.tickets > 1000 ? `${(stats.tickets / 1000).toFixed(1)}k` : String(stats.tickets), label: "Tickets Sold" },
-    { icon: Award, value: String(stats.challenges), label: "Challenges" },
+    { icon: Calendar, value: counts.events, label: "Upcoming events" },
+    { icon: Users, value: counts.artists, label: "Entertainers" },
+    { icon: Award, value: counts.challenges, label: "Live challenges" },
   ];
 
-  const cheapestPrice = (event: any) => {
-    const prices = event.ticket_types?.map((t: any) => t.price).filter((p: number) => p > 0) || [];
-    return prices.length > 0 ? Math.min(...prices) : 0;
-  };
+  const featured = events[0];
+  const firstName =
+    (user?.user_metadata?.full_name || user?.user_metadata?.username || user?.email?.split("@")[0] || "").split(" ")[0];
 
-  // Handle artist click with auth check
   const handleArtistClick = (artistId: string) => {
-    console.log("Clicked artist:", artistId, "User:", user);
-    
-    if (!artistId) {
-      console.error("No artist ID!");
-      return;
-    }
-    
-    if (user) {
-      navigate(`/dashboard/artist/${artistId}`);
-    } else {
-      navigate(`/artist/${artistId}`);
-    }
+    if (!artistId) return;
+    navigate(user ? `/dashboard/artist/${artistId}` : `/artist/${artistId}`);
   };
 
   return (
     <div className="min-h-screen bg-background">
       <Navbar />
 
-      {/* Hero */}
-      <section className="bg-hero text-hero-foreground py-20 px-4 text-center relative overflow-hidden">
-        <div className="absolute inset-0 bg-gradient-to-b from-hero/80 to-hero opacity-90" />
-        <motion.div initial={{ opacity: 0, y: 40 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.7 }} className="relative z-10 container">
-          <p className="text-primary text-sm font-semibold mb-2">All in One Place.</p>
-          <h1 className="font-display text-3xl md:text-5xl font-bold mb-3">Ticket . Entertainers . Challenges</h1>
-          <p className="text-hero-foreground/60 text-sm mb-6 max-w-md mx-auto">Discover events, book entertainers, and join music challenges.</p>
-          <div className="flex gap-3 justify-center flex-wrap">
-            <Link to="/buy-tickets"><Button variant="outline" size="sm" className="rounded-full border-primary text-primary hover:bg-primary hover:text-primary-foreground text-xs">Buy Ticket</Button></Link>
-            <Link to="/book-artist"><Button variant="outline" size="sm" className="rounded-full border-primary text-primary hover:bg-primary hover:text-primary-foreground text-xs">Book Entertainer</Button></Link>
-            <Link to="/challenges"><Button size="sm" className="rounded-full text-xs">Join Challenge</Button></Link>
-          </div>
-        </motion.div>
-      </section>
-
-      {/* Stats */}
-      <motion.section initial="hidden" whileInView="show" viewport={{ once: true }} variants={stagger} className="container -mt-8 relative z-10">
-        <div className="border border-primary rounded-xl bg-background p-4 grid grid-cols-4 gap-2">
-          {statItems.map((stat) => (
-            <motion.div key={stat.label} variants={fadeUp} className="text-center">
-              <stat.icon className="w-5 h-5 mx-auto mb-1 text-muted-foreground" />
-              <p className="font-display font-bold text-xl text-foreground">{stat.value}</p>
-              <p className="text-[10px] text-muted-foreground">{stat.label}</p>
-            </motion.div>
-          ))}
+      {/* ============ HERO ============ */}
+      <section className="relative overflow-hidden bg-hero text-hero-foreground">
+        {/* background glow */}
+        <div className="pointer-events-none absolute inset-0">
+          <div className="absolute -left-32 -top-32 h-[28rem] w-[28rem] rounded-full bg-primary/20 blur-[120px]" />
+          <div className="absolute -bottom-40 right-0 h-[26rem] w-[26rem] rounded-full bg-orange-500/20 blur-[120px]" />
         </div>
-      </motion.section>
 
-      {/* Features */}
-      <section className="container py-12">
-        <h2 className="font-display text-lg font-bold text-center mb-6">Discover and book Entertainers</h2>
-        <motion.div initial="hidden" whileInView="show" viewport={{ once: true }} variants={stagger} className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div className="container relative z-10 grid items-center gap-10 py-16 md:py-24 lg:grid-cols-2">
+          <motion.div initial={{ opacity: 0, y: 30 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.6 }}>
+            {featured && (
+              <Link
+                to={`/event/${featured.id}`}
+                className="group mb-5 inline-flex max-w-full items-center gap-2 text-xs text-white/60 transition-colors hover:text-white"
+              >
+                <span className="font-semibold uppercase tracking-wider text-primary">Next up</span>
+                <span className="truncate">
+                  {featured.title} · {format(new Date(featured.date), "MMM d")}
+                </span>
+                <ArrowRight className="h-3.5 w-3.5 shrink-0 transition-transform group-hover:translate-x-0.5" />
+              </Link>
+            )}
+
+            <h1 className=" font-display text-4xl font-bold leading-[1.05] tracking-tight sm:text-5xl lg:text-6xl">
+              Your night out,{" "}
+              <span className="bg-gradient-to-r from-primary via-orange-400 to-amber-300 bg-clip-text text-transparent">
+                all in one place.
+              </span>
+            </h1>
+            <p className="mt-4 max-w-lg text-sm text-white/65 sm:text-base">
+              Discover the hottest events, book top entertainers and join music challenges with secure payments and instant QR tickets.
+            </p>
+
+            <div className="mt-7 flex flex-wrap gap-3">
+              {user && !authLoading ? (
+                <>
+                  <Link to="/dashboard">
+                    <Button size="lg" className="h-12 gap-2 rounded-full px-6 text-sm font-semibold shadow-lg shadow-primary/30">
+                      <LayoutDashboard className="h-4 w-4" /> Go to your dashboard
+                    </Button>
+                  </Link>
+                  <Link to="/buy-tickets">
+                    <Button size="lg" variant="outline" className="h-12 rounded-full border-white/20 bg-white/5 px-6 text-sm text-white hover:bg-white/10 hover:text-white">
+                      Browse events
+                    </Button>
+                  </Link>
+                </>
+              ) : (
+                <>
+                  <Link to="/buy-tickets">
+                    <Button size="lg" className="h-12 gap-2 rounded-full px-6 text-sm font-semibold shadow-lg shadow-primary/30">
+                      Get tickets <ArrowRight className="h-4 w-4" />
+                    </Button>
+                  </Link>
+                  <Link to="/create-account">
+                    <Button size="lg" variant="outline" className="h-12 rounded-full border-white/20 bg-white/5 px-6 text-sm text-white hover:bg-white/10 hover:text-white">
+                      Create free account
+                    </Button>
+                  </Link>
+                </>
+              )}
+            </div>
+            {user && firstName && (
+              <p className="mt-3 text-xs text-white/50">Welcome back, {firstName} 👋</p>
+            )}
+
+            {/* stats */}
+            <div className="mt-10 grid max-w-md grid-cols-3 gap-4 border-t border-white/10 pt-6">
+              {statItems.map((s) => (
+                <div key={s.label}>
+                  <p className="font-display text-2xl font-bold sm:text-3xl">{s.value}</p>
+                  <p className="text-[11px] text-white/55 sm:text-xs">{s.label}</p>
+                </div>
+              ))}
+            </div>
+          </motion.div>
+
+          {/* Featured event preview */}
+          <motion.div
+            initial={{ opacity: 0, y: 40, rotate: 2 }}
+            animate={{ opacity: 1, y: 0, rotate: 0 }}
+            transition={{ duration: 0.7, delay: 0.15 }}
+            className="relative mx-auto hidden w-full max-w-md lg:block"
+          >
+            <div className="absolute -inset-4 rounded-[2rem] bg-gradient-to-br from-primary/40 to-orange-500/10 blur-2xl" />
+            {featured ? (
+              <Link
+                to={`/event/${featured.id}`}
+                className="relative block overflow-hidden rounded-3xl border border-white/10 bg-white/5 shadow-2xl backdrop-blur"
+              >
+                <EventBanner src={featured.banner_url} alt={featured.title} className="aspect-[16/10] w-full" />
+                <div className="space-y-2 p-5">
+                  <span className="inline-flex items-center gap-1 rounded-full bg-primary/20 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-primary">
+                    <Star className="h-3 w-3" /> Featured
+                  </span>
+                  <h3 className="font-display text-lg font-bold">{featured.title}</h3>
+                  <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-white/60">
+                    <span className="flex items-center gap-1"><Calendar className="h-3.5 w-3.5" />{format(new Date(featured.date), "EEE, MMM d")}</span>
+                    {featured.venue && <span className="flex items-center gap-1"><MapPin className="h-3.5 w-3.5" />{featured.venue}</span>}
+                  </div>
+                </div>
+              </Link>
+            ) : (
+              <div className="relative flex aspect-[4/3] flex-col items-center justify-center gap-3 rounded-3xl border border-white/10 bg-white/5 backdrop-blur">
+                <Ticket className="h-12 w-12 text-primary" />
+                <p className="text-sm text-white/60">New events are coming soon</p>
+              </div>
+            )}
+          </motion.div>
+        </div>
+      </section>
+
+      {/* ============ FEATURES ============ */}
+      <section className="container py-16 md:py-20">
+        <div className="mx-auto mb-10 max-w-xl text-center">
+          <p className="text-xs font-semibold uppercase tracking-wider text-primary">Everything you need</p>
+          <h2 className="mt-2 font-display text-2xl font-bold sm:text-3xl">One app for the whole experience</h2>
+        </div>
+        <motion.div initial="hidden" whileInView="show" viewport={{ once: true }} variants={stagger} className="grid gap-5 md:grid-cols-3">
           {features.map((f) => (
-            <motion.div key={f.title} variants={fadeUp} className="border border-border rounded-xl p-5 text-center hover:shadow-md transition-shadow">
-              <f.icon className="w-8 h-8 mx-auto mb-3 text-muted-foreground" />
-              <h3 className="font-display font-bold text-sm mb-2">{f.title}</h3>
-              <p className="text-muted-foreground text-[10px] leading-relaxed mb-3">{f.desc}</p>
-              <Link to={f.link}><Button size="sm" className="rounded-full text-[10px] h-7 px-4">{f.cta}</Button></Link>
+            <motion.div key={f.title} variants={fadeUp}>
+              <Link
+                to={f.link}
+                className="group flex h-full flex-col rounded-3xl border border-border/60 bg-card p-6 transition-all duration-300 hover:-translate-y-1 hover:border-primary/30 hover:shadow-xl"
+              >
+                <div className={`mb-5 flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br ${f.tone}`}>
+                  <f.icon className="h-6 w-6" />
+                </div>
+                <h3 className="font-display text-lg font-bold">{f.title}</h3>
+                <p className="mt-2 flex-1 text-sm leading-relaxed text-muted-foreground">{f.desc}</p>
+                <span className="mt-5 inline-flex items-center gap-1 text-sm font-semibold text-primary">
+                  {f.cta} <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-1" />
+                </span>
+              </Link>
             </motion.div>
           ))}
         </motion.div>
       </section>
 
-      {/* Events from DB */}
-      <section className="container pb-12">
-        {events.length > 0 && (
-          <>
-            <motion.div initial="hidden" whileInView="show" viewport={{ once: true }} variants={stagger} className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              {events.map((event) => (
-                <motion.div key={event.id} variants={fadeUp}>
-                  <Link to={`/dashboard/event/${event.id}`} className="block border border-border rounded-xl overflow-hidden hover:shadow-md transition-shadow">
-                    {event.banner_url ? (
-                      <img src={event.banner_url} alt={event.title} className="h-40 w-full object-cover" />
-                    ) : (
-                      <div className="h-40 bg-gradient-to-br from-primary/20 to-muted" />
-                    )}
-                    <div className="p-4">
-                      <h3 className="font-display font-bold text-sm">{event.title}</h3>
-                      <p className="text-muted-foreground text-[10px] leading-relaxed my-1 line-clamp-2">{event.description || "An exciting upcoming event."}</p>
-                      <div className="flex items-center justify-between mt-2">
-                        <div>
-                          <p className="font-bold text-sm">{cheapestPrice(event) > 0 ? `₦${cheapestPrice(event).toLocaleString()}` : "Free"}</p>
-                          <p className="text-[10px] text-muted-foreground">{format(new Date(event.date), "MMM d, yyyy")}</p>
-                        </div>
-                        <Button size="sm" className="rounded-full text-[10px] h-7 px-3">Get Ticket</Button>
-                      </div>
-                    </div>
-                  </Link>
-                </motion.div>
-              ))}
-            </motion.div>
-            <div className="text-right mt-3">
-              <Link to="/buy-tickets" className="text-primary text-xs font-medium">See more...</Link>
-            </div>
-          </>
-        )}
-      </section>
-
-      {/* Hire Artists from DB */}
-      {artists.length > 0 && (
-        <section className="bg-black text-white py-8 sm:py-12 md:py-16">
-          <div className="container px-4 sm:px-6">
-            <h2 className="font-display text-lg sm:text-xl font-bold text-center mb-6 sm:mb-10">Hire our talented Entertainers</h2>
-            <motion.div 
-              initial="hidden" 
-              whileInView="show" 
-              viewport={{ once: true }} 
-              variants={stagger} 
-              className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4 md:gap-6"
-            >
-              {artists.map((artist) => (
-                <motion.div key={artist.id} variants={fadeUp}>
-                  <div
-                    onClick={() => handleArtistClick(artist.id)}
-                    className="block w-full bg-none border border-gray-800 rounded-xl sm:rounded-2xl p-3 sm:p-4 md:p-5 text-center hover:border-gray-600 transition-all duration-300 hover:scale-[1.02] cursor-pointer"
-                    role="button"
-                    tabIndex={0}
-                    onKeyDown={(e) => e.key === 'Enter' && handleArtistClick(artist.id)}
-                  >
-                    {/* Circular Avatar - Responsive sizes */}
-                    <div className="w-24 h-24 sm:w-32 sm:h-32 md:w-40 md:h-40 lg:w-48 lg:h-48 mx-auto mb-2 sm:mb-3 md:mb-4 rounded-full overflow-hidden border-2 border-gray-700">
-                      {artist.avatar_url ? (
-                        <img 
-                          src={artist.avatar_url} 
-                          alt={artist.stage_name || artist.full_name} 
-                          className="w-full h-full object-cover"
-                        />
-                      ) : (
-                        <div className="w-full h-full bg-gradient-to-br from-orange-500/30 to-gray-700 flex items-center justify-center">
-                          <span className="font-bold text-sm sm:text-base md:text-lg lg:text-xl text-orange-400">
-                            {(artist.stage_name || artist.full_name || "AR").slice(0, 2).toUpperCase()}
-                          </span>
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Artist Name - Responsive text */}
-                    <h3 className="font-bold text-xs sm:text-sm mb-0.5 sm:mb-1 truncate px-1">
-                      {artist.stage_name || artist.full_name || "Entertainer"}
-                    </h3>
-
-                    {/* Category */}
-                    <p className="text-gray-400 text-[10px] sm:text-xs hidden sm:block">
-                      {(artist as any).artist_category || artist.services?.[0] || "Entertainer"}
-                    </p>
-
-                    {/* Location */}
-                    <div className="flex items-center justify-center gap-1 sm:gap-1.5 mb-1 sm:mb-2 md:mb-3">
-                      <svg 
-                        className="w-2.5 h-2.5 sm:w-3 sm:h-3 md:w-3.5 md:h-3.5 text-gray-500 flex-shrink-0" 
-                        fill="none" 
-                        stroke="currentColor" 
-                        viewBox="0 0 24 24"
-                      >
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z" />
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 11a3 3 0 11-6 0 3 3 0 016 0z" />
-                      </svg>
-                      <span className="text-gray-400 text-[10px] sm:text-xs truncate max-w-[60px] sm:max-w-[80px] md:max-w-none">
-                        {[artist.city, artist.country].filter(Boolean).join(", ").substring(0, 15) || "N/A"}
-                        {[artist.city, artist.country].filter(Boolean).join(", ").length > 15 ? "..." : ""}
-                      </span>
-                    </div>
-
-                    {/* Category badge under location */}
-                    <p className="text-primary text-[10px] sm:text-xs font-medium mb-1 sm:mb-2">
-                      {artist.artist_category || artist.services?.[0] || "Artist"}
-                    </p>
-
-                    {/* Price Tag - Responsive */}
-                    <div className="inline-flex items-center bg-gray-800 rounded-full px-2 sm:px-3 md:px-4 py-1 sm:py-1 md:py-1.5">
-                      <span className="text-[10px] sm:text-xs md:text-sm font-semibold text-white">
-                        ₦{Number(artist.booking_price || 0).toLocaleString()}
-                      </span>
-                    </div>
-                  </div>
-                </motion.div>
-              ))}
-            </motion.div>
-            
-            <div className="text-center mt-6 sm:mt-8">
-              <Link 
-                to="/book-artist" 
-                className="inline-flex items-center gap-2 text-orange-500 text-xs sm:text-sm font-medium hover:text-orange-400 transition-colors"
-              >
-                See more 
-                <ArrowRight className="w-3 h-3 sm:w-4 sm:h-4" />
+      {/* ============ EVENTS ============ */}
+      {events.length > 0 && (
+        <section className="border-y border-border/50 bg-muted/30 py-16 md:py-20">
+          <div className="container">
+            <div className="mb-8 flex flex-wrap items-end justify-between gap-3">
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-wider text-primary">Happening soon</p>
+                <h2 className="mt-2 font-display text-2xl font-bold sm:text-3xl">Upcoming events</h2>
+              </div>
+              <Link to="/buy-tickets" className="inline-flex items-center gap-1 text-sm font-semibold text-primary hover:underline">
+                View all events <ArrowRight className="h-4 w-4" />
               </Link>
             </div>
+            <motion.div initial="hidden" animate="show" variants={stagger} className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+              {events.map((event) => (
+                <motion.div key={event.id} variants={fadeUp} className="h-full">
+                  <EventCard event={event} to={`/event/${event.id}`} className="h-full" />
+                </motion.div>
+              ))}
+            </motion.div>
           </div>
         </section>
       )}
 
-      {/* Challenges from DB */}
+      {/* ============ HOW IT WORKS ============ */}
+      <section className="container py-16 md:py-20">
+        <div className="mx-auto mb-10 max-w-xl text-center">
+          <p className="text-xs font-semibold uppercase tracking-wider text-primary">How it works</p>
+          <h2 className="mt-2 font-display text-2xl font-bold sm:text-3xl">From discovery to the dance floor</h2>
+        </div>
+        <div className="grid gap-5 md:grid-cols-3">
+          {steps.map((s, i) => (
+            <div key={s.title} className="relative rounded-3xl border border-border/60 p-6">
+              <span className="absolute right-5 top-4 font-display text-5xl font-bold text-muted-foreground/10">{i + 1}</span>
+              <div className="mb-4 flex h-11 w-11 items-center justify-center rounded-2xl bg-primary/10 text-primary">
+                <s.icon className="h-5 w-5" />
+              </div>
+              <h3 className="font-display font-bold">{s.title}</h3>
+              <p className="mt-1 text-sm text-muted-foreground">{s.text}</p>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {/* ============ ENTERTAINERS ============ */}
+      {artists.length > 0 && (
+        <section className="relative overflow-hidden bg-hero py-16 text-hero-foreground md:py-20">
+          <div className="pointer-events-none absolute right-0 top-0 h-80 w-80 rounded-full bg-primary/20 blur-[120px]" />
+          <div className="container relative">
+            <div className="mb-10 flex flex-wrap items-end justify-between gap-3">
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-wider text-primary">For organizers</p>
+                <h2 className="mt-2 font-display text-2xl font-bold sm:text-3xl">Hire talented entertainers</h2>
+              </div>
+              <Link to="/book-artist" className="inline-flex items-center gap-1 text-sm font-semibold text-primary hover:underline">
+                See all <ArrowRight className="h-4 w-4" />
+              </Link>
+            </div>
+            <motion.div initial="hidden" whileInView="show" viewport={{ once: true, amount: 0.05 }} variants={stagger} className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
+              {artists.map((artist) => (
+                <motion.div key={artist.id} variants={fadeUp}>
+                  <button
+                    type="button"
+                    onClick={() => handleArtistClick(artist.id)}
+                    className="group w-full overflow-hidden rounded-3xl border border-white/10 bg-white/[0.03] text-left transition-all duration-300 hover:-translate-y-1 hover:border-primary/40"
+                  >
+                    <div className="relative aspect-square overflow-hidden">
+                      {artist.avatar_url ? (
+                        <img
+                          src={artist.avatar_url}
+                          alt={artist.stage_name || artist.full_name}
+                          className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
+                        />
+                      ) : (
+                        <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-primary/30 to-white/5">
+                          <span className="font-display text-3xl font-bold text-primary">
+                            {(artist.stage_name || artist.full_name || "EN").slice(0, 2).toUpperCase()}
+                          </span>
+                        </div>
+                      )}
+                      <div className="absolute inset-x-0 bottom-0 h-1/2 bg-gradient-to-t from-black/80 to-transparent" />
+                      <span className="absolute bottom-3 left-3 rounded-full bg-white/15 px-2.5 py-0.5 text-[10px] font-semibold backdrop-blur">
+                        {artist.artist_category || artist.services?.[0] || "Entertainer"}
+                      </span>
+                    </div>
+                    <div className="space-y-1 p-4">
+                      <h3 className="truncate text-sm font-bold">{artist.stage_name || artist.full_name || "Entertainer"}</h3>
+                      <p className="flex items-center gap-1 truncate text-[11px] text-white/50">
+                        <MapPin className="h-3 w-3 shrink-0" />
+                        {[artist.city, artist.country].filter(Boolean).join(", ") || "Nigeria"}
+                      </p>
+                      <p className="pt-1 text-sm font-semibold text-primary">
+                        {Number(artist.booking_price) > 0 ? `From ₦${Number(artist.booking_price).toLocaleString()}` : "Price on request"}
+                      </p>
+                    </div>
+                  </button>
+                </motion.div>
+              ))}
+            </motion.div>
+          </div>
+        </section>
+      )}
+
+      {/* ============ CHALLENGES ============ */}
       {challenges.length > 0 && (
-        <section className="container py-12">
-          <motion.div initial="hidden" whileInView="show" viewport={{ once: true }} variants={stagger} className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <section className="container py-16 md:py-20">
+          <div className="mb-8 flex flex-wrap items-end justify-between gap-3">
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-wider text-primary">Compete & win</p>
+              <h2 className="mt-2 font-display text-2xl font-bold sm:text-3xl">Live challenges</h2>
+            </div>
+            <Link to="/challenges" className="inline-flex items-center gap-1 text-sm font-semibold text-primary hover:underline">
+              All challenges <ArrowRight className="h-4 w-4" />
+            </Link>
+          </div>
+          <motion.div initial="hidden" whileInView="show" viewport={{ once: true, amount: 0.05 }} variants={stagger} className="grid gap-5 md:grid-cols-3">
             {challenges.map((ch) => (
               <motion.div key={ch.id} variants={fadeUp}>
-                <Link to={`/challenge/${ch.id}`} className="block border border-border rounded-xl overflow-hidden hover:shadow-md transition-shadow">
-                  {ch.banner_url ? (
-                    <img src={ch.banner_url} alt={ch.title} className="h-36 w-full object-cover" />
-                  ) : (
-                    <div className="h-36 bg-gradient-to-br from-primary/20 to-muted" />
-                  )}
-                  <div className="p-4">
-                    <div className="flex justify-between items-start">
-                      <h3 className="font-display font-bold text-sm">{ch.title}</h3>
-                      {ch.prize && (
-                        <span className="bg-primary text-primary-foreground text-[10px] font-bold px-2 py-0.5 rounded-full whitespace-nowrap">
-                          {formatPrize(ch.prize)}
-                        </span>
-                      )}
-                    </div>
-                    <p className="text-primary text-[10px] font-medium">{ch.participants_count || 0} participants</p>
-                    <p className="text-muted-foreground text-[10px] my-1 line-clamp-2">{ch.description || ""}</p>
-                    {ch.start_date && ch.end_date && (
-                      <p className="text-muted-foreground text-[10px]">{format(new Date(ch.start_date), "d MMM")} - {format(new Date(ch.end_date), "d MMM yyyy")}</p>
+                <Link
+                  to={`/challenge/${ch.id}`}
+                  className="group flex h-full flex-col overflow-hidden rounded-3xl border border-border/60 bg-card transition-all duration-300 hover:-translate-y-1 hover:shadow-xl"
+                >
+                  <div className="relative">
+                    <EventBanner src={ch.banner_url} alt={ch.title} className="aspect-[16/9] w-full" />
+                    {ch.prize && (
+                      <span className="absolute right-3 top-3 z-[2] rounded-full bg-primary px-3 py-1 text-xs font-bold text-primary-foreground shadow-lg">
+                        {formatPrize(ch.prize)}
+                      </span>
                     )}
-                    <Button variant="secondary" size="sm" className="rounded-none text-[10px] h-7 px-4 mt-2 bg-foreground text-background hover:bg-foreground/90">
-                      Participate Now
-                    </Button>
+                  </div>
+                  <div className="flex flex-1 flex-col p-5">
+                    <h3 className="font-display font-bold">{ch.title}</h3>
+                    <p className="mt-1 line-clamp-2 text-sm text-muted-foreground">{ch.description || ""}</p>
+                    <div className="mt-auto flex items-center justify-between pt-4 text-xs">
+                      <span className="text-muted-foreground">
+                        {ch.end_date ? `Ends ${format(new Date(ch.end_date), "d MMM yyyy")}` : `${ch.participants_count || 0} participants`}
+                      </span>
+                      <span className="inline-flex items-center gap-1 font-semibold text-primary">
+                        Join now <ArrowRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-1" />
+                      </span>
+                    </div>
                   </div>
                 </Link>
               </motion.div>
@@ -305,6 +397,31 @@ const Index = () => {
           </motion.div>
         </section>
       )}
+
+      {/* ============ CTA ============ */}
+      <section className="container pb-16 md:pb-20">
+        <div className="relative overflow-hidden rounded-[2rem] bg-gradient-to-br from-primary via-orange-500 to-amber-500 p-8 text-white shadow-2xl shadow-primary/20 sm:p-12">
+          <div className="absolute -right-10 -top-10 h-48 w-48 rounded-full bg-white/10" />
+          <div className="absolute -bottom-16 left-1/3 h-40 w-40 rounded-full bg-white/10" />
+          <div className="relative flex flex-col items-start justify-between gap-6 md:flex-row md:items-center">
+            <div>
+              <h2 className="font-display text-2xl font-bold sm:text-3xl">
+                {user ? "Ready for your next event?" : "Hosting an event?"}
+              </h2>
+              <p className="mt-2 max-w-md text-sm text-white/85">
+                {user
+                  ? "Head to your dashboard to see your tickets, bookings and challenges."
+                  : "Create an organizer account, sell tickets online and check guests in with QR codes."}
+              </p>
+            </div>
+            <Link to={user ? "/dashboard" : "/create-account"}>
+              <Button size="lg" variant="secondary" className="h-12 gap-2 rounded-full bg-white px-6 font-semibold text-primary hover:bg-white/90">
+                {user ? <><LayoutDashboard className="h-4 w-4" /> Open dashboard</> : <><Zap className="h-4 w-4" /> Get started free</>}
+              </Button>
+            </Link>
+          </div>
+        </div>
+      </section>
 
       <Footer />
     </div>

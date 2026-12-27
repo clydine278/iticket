@@ -16,6 +16,8 @@ import BookArtist from "./pages/BookArtist";
 import ArtistProfile from "./pages/dashboard/ArtistProfile";
 import CreateAccount from "./pages/CreateAccount";
 import Login from "./pages/Login";
+import ResetPassword from "./pages/ResetPassword";
+import AuthLinkRedirect from "./components/AuthLinkRedirect";
 import Dashboard from "./pages/Dashboard";
 import ChallengeSubmissions from "./pages/ChallengeSubmissions";
 import MyTickets from "./pages/dashboard/MyTickets";
@@ -39,6 +41,7 @@ import PaymentCallback from "./pages/dashboard/PaymentCallback";
 import VerifyTicket from "./pages/VerifyTicket";
 import Support from "./pages/Support";
 import NotFound from "./pages/NotFound";
+import InstallPrompt from "@/components/InstallPrompt";
 
 const queryClient = new QueryClient();
 
@@ -49,7 +52,9 @@ const App = () => (
         <AuthProvider>
           <Toaster />
           <Sonner />
+          <InstallPrompt />
           <BrowserRouter>
+            <AuthLinkRedirect />
             <Routes>
               <Route path="/" element={<Index />} />
               <Route path="/buy-tickets" element={<BuyTickets />} />
@@ -61,6 +66,7 @@ const App = () => (
               <Route path="/artist/:artistId" element={<ArtistDetail />} />
               <Route path="/create-account" element={<CreateAccount />} />
               <Route path="/login" element={<Login />} />
+              <Route path="/reset-password" element={<ResetPassword />} />
               <Route path="/dashboard/submissions" element={<ChallengeSubmissions />} />
               <Route path="/dashboard" element={<Dashboard />} />
               <Route path="/dashboard/tickets" element={<MyTickets />} />

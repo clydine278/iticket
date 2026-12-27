@@ -1,421 +1,397 @@
-import { useEffect, useState, useRef, useCallback } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
+import { format, formatDistanceToNowStrict, isToday, isTomorrow } from "date-fns";
+import { motion } from "framer-motion";
+import { QRCodeSVG } from "qrcode.react";
 import { useAuth } from "@/contexts/AuthContext";
 import { supabase } from "@/integrations/supabase/client";
 import DashboardLayout from "@/layouts/DashboardLayout";
-import { Card, CardContent } from "@/components/ui/card";
+import EventBanner from "@/components/EventBanner";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
+import { toast } from "sonner";
 import {
-  Ticket,
-  Calendar,
-  MapPin,
-  CheckCircle2,
-  Download,
-  Clock,
-  ChevronRight,
+  Ticket, Calendar, MapPin, CheckCircle2, Download, Clock, ChevronRight, ChevronLeft, ArrowLeft,
+  Sun, Compass, Copy, QrCode, ExternalLink,
 } from "lucide-react";
-import { motion } from "framer-motion";
-import { QRCodeSVG } from "qrcode.react";
+
+type Order = {
+  id: string;
+  ticket_code: string | null;
+  total_amount: number;
+  used_at: string | null;
+  status: string | null;
+  created_at: string | null;
+  events: { id: string; title: string; date: string; end_date: string | null; venue: string | null; city: string | null; banner_url: string | null } | null;
+  ticket_types: { name: string } | null;
+};
+
+type State = "valid" | "used" | "ended";
+type Tab = "upcoming" | "past";
+
+const stateOf = (o: Order): State => {
+  if (o.used_at) return "used";
+  const end = o.events?.end_date || o.events?.date;
+  if (end && new Date(end) < new Date()) return "ended";
+  return "valid";
+};
+
+const STATE = {
+  valid: { label: "Valid", cls: "bg-emerald-500/15 text-emerald-500", hex: "#059669" },
+  used: { label: "Checked in", cls: "bg-sky-500/15 text-sky-500", hex: "#0284c7" },
+  ended: { label: "Ended", cls: "bg-muted text-muted-foreground", hex: "#6b7280" },
+} as const;
+
+const whenLabel = (d: Date) => {
+  if (isToday(d)) return "Today";
+  if (isTomorrow(d)) return "Tomorrow";
+  if (d > new Date()) return `In ${formatDistanceToNowStrict(d)}`;
+  return format(d, "d MMM yyyy");
+};
+
+const naira = (n: number) => (Number(n) > 0 ? `₦${Number(n).toLocaleString()}` : "Free");
 
 const MyTickets = () => {
   const { user } = useAuth();
-  const [orders, setOrders] = useState<any[]>([]);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [orders, setOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState(true);
-  const [selectedOrder, setSelectedOrder] = useState<any | null>(null);
+  const [tab, setTab] = useState<Tab>("upcoming");
   const ticketRef = useRef<HTMLDivElement>(null);
   const [downloading, setDownloading] = useState(false);
 
-  useEffect(() => {
-    if (user) {
-      fetchOrders();
-    } else {
-      setLoading(false); 
-    }
-  }, [user]);
+  const selectedId = searchParams.get("ticket");
 
-  const fetchOrders = async () => {
-    try {
+  useEffect(() => {
+    if (!user) { setLoading(false); return; }
+    (async () => {
       const { data, error } = await supabase
         .from("orders")
         .select("*, events(*), ticket_types(*)")
-        .eq("user_id", user!.id)
+        .eq("user_id", user.id)
+        .eq("status", "confirmed")
         .order("created_at", { ascending: false });
-
-      if (error) {
-        console.error("Supabase Error fetching orders:", error);
-        return;
-      }
-      setOrders(data || []);
-    } catch (err) {
-      console.error("Unexpected code execution error:", err);
-    } finally {
+      if (error) console.error("Error fetching orders:", error);
+      setOrders((data || []) as Order[]);
       setLoading(false);
-    }
+    })();
+  }, [user]);
+
+  // Group tickets by event so several tickets for one event sit together.
+  const groups = useMemo(() => {
+    const map = new Map<string, Order[]>();
+    orders.forEach((o) => {
+      const key = o.events?.id || o.id;
+      map.set(key, [...(map.get(key) || []), o]);
+    });
+    return [...map.values()].map((list) => ({
+      event: list[0].events,
+      orders: list,
+      // Upcoming until the event is over (even if already checked in).
+      upcoming: !list[0].events || new Date(list[0].events.end_date || list[0].events.date) >= new Date(),
+    }));
+  }, [orders]);
+
+  const upcoming = groups
+    .filter((g) => g.upcoming)
+    .sort((a, b) => +new Date(a.event?.date || 0) - +new Date(b.event?.date || 0));
+  const past = groups
+    .filter((g) => !g.upcoming)
+    .sort((a, b) => +new Date(b.event?.date || 0) - +new Date(a.event?.date || 0));
+  const shown = tab === "upcoming" ? upcoming : past;
+
+  const selected = orders.find((o) => o.id === selectedId) || null;
+  const siblings = selected ? orders.filter((o) => (o.events?.id || o.id) === (selected.events?.id || selected.id)) : [];
+  const index = selected ? siblings.findIndex((o) => o.id === selected.id) : -1;
+
+  const open = (id: string | null) => {
+    const next = new URLSearchParams(searchParams);
+    if (id) next.set("ticket", id); else next.delete("ticket");
+    setSearchParams(next);
+    window.scrollTo({ top: 0 });
   };
 
-  const isExpired = (order: any) => {
-    const eventEnd = order.events?.end_date || order.events?.date;
-    if (!eventEnd) return false;
-    return new Date(eventEnd) < new Date();
-  };
-
-  const isApproved = (order: any) => !!order.used_at;
-
-  const verifyUrl = (order: any) => {
-    const origin = window.location.origin;
-    return `${origin}/verify-ticket?code=${order.ticket_code}`;
-  };
+  const verifyUrl = (o: Order) => `${window.location.origin}/verify-ticket?code=${o.ticket_code}`;
 
   const downloadTicket = useCallback(async () => {
-    if (!ticketRef.current || !selectedOrder) return;
+    if (!ticketRef.current || !selected) return;
     setDownloading(true);
-
     try {
       const { default: html2canvas } = await import("html2canvas");
-
       const clone = ticketRef.current.cloneNode(true) as HTMLElement;
-      Object.assign(clone.style, {
-        position: "fixed",
-        left: "-9999px",
-        top: "0",
-        width: "480px",
-        minHeight: "auto",
-        transform: "none",
-        zIndex: "-1",
-      });
+      Object.assign(clone.style, { position: "fixed", left: "-9999px", top: "0", width: "420px", zIndex: "-1" });
       document.body.appendChild(clone);
-
-      const canvas = await html2canvas(clone, {
-        backgroundColor: "#ffffff",
-        scale: 3,
-        useCORS: true,
-        logging: false,
-        width: 480,
-        windowWidth: 480,
-      });
-
+      const canvas = await html2canvas(clone, { backgroundColor: null, scale: 3, useCORS: true, logging: false, width: 420, windowWidth: 420 });
       document.body.removeChild(clone);
-
       const link = document.createElement("a");
-      link.download = `ticket-${selectedOrder.ticket_code || "download"}.png`;
+      link.download = `iticket-${selected.ticket_code || "ticket"}.png`;
       link.href = canvas.toDataURL("image/png", 1);
       link.click();
     } catch (err) {
       console.error("Download failed", err);
+      toast.error("Couldn't create the image. Try a screenshot instead.");
     }
     setDownloading(false);
-  }, [selectedOrder]);
+  }, [selected]);
 
-  if (selectedOrder) {
-    const order = selectedOrder;
-    const expired = isExpired(order);
-    const approved = isApproved(order);
-    const eventDate = order.events?.date ? new Date(order.events.date) : null;
+  const holder = (user?.user_metadata?.full_name as string) || user?.email || "";
+
+  // ---------------- Single ticket ----------------
+  if (selected) {
+    const o = selected;
+    const st = stateOf(o);
+    const d = o.events?.date ? new Date(o.events.date) : null;
+    const label = { fontSize: 10, letterSpacing: "0.08em", textTransform: "uppercase" as const, color: "#9ca3af", marginBottom: 4 };
+    const value = { fontSize: 14, fontWeight: 600, color: "#111827" };
 
     return (
       <DashboardLayout>
-        <div className="max-w-md mx-auto">
-          <button
-            onClick={() => setSelectedOrder(null)}
-            className="text-xs text-muted-foreground mb-4 hover:text-foreground transition-colors flex items-center gap-1"
-          >
-            ← Back to My Tickets
+        <div className="mx-auto max-w-4xl">
+          <button onClick={() => open(null)} className="mb-5 inline-flex items-center gap-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground">
+            <ArrowLeft className="h-4 w-4" /> My tickets
           </button>
 
-          <div
-            ref={ticketRef}
-            style={{
-              borderRadius: "16px",
-              overflow: "hidden",
-              border: "1px solid #e5e7eb",
-              backgroundColor: "#ffffff",
-              color: "#000000",
-              fontFamily: "system-ui, -apple-system, sans-serif",
-              width: "100%",
-            }}
-          >
-            {/* --- BULLETPROOF IMAGE WRAPPER --- */}
-            <div style={{ position: "relative", width: "100%", height: "180px", overflow: "hidden" }}>
-              
-              {/* 1. Always render the fallback background behind everything */}
-              <div style={{
-                position: "absolute", inset: 0,
-                background: "linear-gradient(135deg, #8b5cf6, #4f46e5)",
-                display: "flex", alignItems: "center", justifyContent: "center",
-              }}>
-                <Ticket style={{ width: 48, height: 48, color: "rgba(255,255,255,0.3)" }} />
-              </div>
-
-              {/* 2. Layer the image on top. If it fails, hide it to reveal the fallback. */}
-              {order.events?.banner_url && (
-                <img
-                  src={order.events.banner_url}
-                  alt={order.events?.title}
-                  onError={(e) => { e.currentTarget.style.display = 'none'; }}
-                  style={{ position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "cover", objectPosition: "center top", zIndex: 1 }}
-                />
-              )}
-
-              {/* 3. Always render the dark gradient overlay on top of everything for text readability */}
-              <div style={{
-                position: "absolute", inset: 0, zIndex: 2,
-                background: "linear-gradient(to top, rgba(0,0,0,0.7), rgba(0,0,0,0.1), transparent)",
-              }} />
-
-              {/* Text Information */}
-              <div style={{ position: "absolute", bottom: 14, left: 16, right: 16, zIndex: 3 }}>
-                <p style={{
-                  fontWeight: 700, color: "#fff", fontSize: 18,
-                  lineHeight: 1.3, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
-                }}>
-                  {order.events?.title || "Event"}
-                </p>
-                <div style={{ display: "flex", alignItems: "center", gap: 14, marginTop: 6, fontSize: 12, color: "rgba(255,255,255,0.85)" }}>
-                  {eventDate && (
-                    <span style={{ display: "flex", alignItems: "center", gap: 4 }}>
-                      <Calendar style={{ width: 13, height: 13 }} />
-                      {eventDate.toLocaleDateString("en-NG", {
-                        weekday: "short", month: "short", day: "numeric", year: "numeric",
-                      })}
-                    </span>
+          <div className="grid items-start gap-6 lg:grid-cols-[420px_minmax(0,1fr)]">
+            {/* The ticket (inline styles so the PNG download looks identical) */}
+            <div className="mx-auto w-full max-w-[420px]">
+              <div
+                ref={ticketRef}
+                style={{
+                  borderRadius: 24, overflow: "hidden", backgroundColor: "#ffffff", color: "#111827",
+                  fontFamily: "Inter, system-ui, -apple-system, sans-serif", width: "100%",
+                  boxShadow: "0 20px 50px -12px rgba(0,0,0,0.45)",
+                }}
+              >
+                {/* Banner */}
+                <div style={{ position: "relative", height: 190, overflow: "hidden", background: "linear-gradient(135deg,#FF8A3D,#FF6A00 50%,#C2410C)" }}>
+                  {o.events?.banner_url && (
+                    <img
+                      src={o.events.banner_url}
+                      alt=""
+                      onError={(e) => { e.currentTarget.style.display = "none"; }}
+                      style={{ position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "cover" }}
+                    />
                   )}
-                  {order.events?.venue && (
-                    <span style={{ display: "flex", alignItems: "center", gap: 4 }}>
-                      <MapPin style={{ width: 13, height: 13 }} />
-                      {order.events.venue}
+                  <div style={{ position: "absolute", inset: 0, background: "linear-gradient(to top, rgba(10,10,10,0.92) 0%, rgba(10,10,10,0.35) 55%, rgba(10,10,10,0.15) 100%)" }} />
+                  <div style={{ position: "absolute", top: 14, left: 16, right: 16, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                    <img src="/brand/iticket-logo-dark-bg.png" alt="iticket" style={{ height: 22, width: "auto" }} />
+                    <span style={{ backgroundColor: STATE[st].hex, color: "#fff", fontSize: 11, fontWeight: 700, padding: "4px 10px", borderRadius: 999 }}>
+                      {STATE[st].label}
                     </span>
+                  </div>
+                  <div style={{ position: "absolute", bottom: 16, left: 18, right: 18 }}>
+                    <p style={{ fontWeight: 800, color: "#fff", fontSize: 20, lineHeight: 1.25, margin: 0 }}>{o.events?.title || "Event"}</p>
+                    {(o.events?.venue || o.events?.city) && (
+                      <p style={{ color: "rgba(255,255,255,0.8)", fontSize: 12, marginTop: 6, display: "flex", alignItems: "center", gap: 5 }}>
+                        <MapPin style={{ width: 13, height: 13 }} /> {[o.events?.venue, o.events?.city].filter(Boolean).join(", ")}
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                {/* Details */}
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16, padding: "20px 22px 18px" }}>
+                  <div><p style={label}>Date</p><p style={value}>{d ? format(d, "EEE, d MMM yyyy") : "TBA"}</p></div>
+                  <div><p style={label}>Time</p><p style={value}>{d ? format(d, "h:mm a") : "TBA"}</p></div>
+                  <div><p style={label}>Ticket</p><p style={value}>{o.ticket_types?.name || "General"}</p></div>
+                  <div><p style={label}>Price</p><p style={value}>{naira(o.total_amount)}</p></div>
+                  {holder && <div style={{ gridColumn: "1 / -1" }}><p style={label}>Ticket holder</p><p style={value}>{holder}</p></div>}
+                </div>
+
+                {/* Perforation */}
+                <div style={{ position: "relative", height: 24 }}>
+                  <div style={{ position: "absolute", left: -12, top: 0, width: 24, height: 24, borderRadius: "50%", backgroundColor: "hsl(var(--background))" }} />
+                  <div style={{ position: "absolute", right: -12, top: 0, width: 24, height: 24, borderRadius: "50%", backgroundColor: "hsl(var(--background))" }} />
+                  <div style={{ position: "absolute", left: 22, right: 22, top: 11, borderTop: "2px dashed #e5e7eb" }} />
+                </div>
+
+                {/* QR / state */}
+                <div style={{ padding: "14px 22px 26px", display: "flex", flexDirection: "column", alignItems: "center" }}>
+                  {st === "valid" ? (
+                    <>
+                      <div style={{ padding: 14, borderRadius: 18, border: "1px solid #f1f1f1", backgroundColor: "#fff" }}>
+                        <QRCodeSVG value={verifyUrl(o)} size={176} level="H" />
+                      </div>
+                      <p style={{ fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: 17, fontWeight: 700, letterSpacing: "0.18em", marginTop: 14, color: "#111827" }}>
+                        {o.ticket_code || "—"}
+                      </p>
+                      <p style={{ fontSize: 11, color: "#9ca3af", marginTop: 4 }}>Show this QR code at the entrance</p>
+                    </>
+                  ) : st === "used" ? (
+                    <>
+                      <div style={{ width: 84, height: 84, borderRadius: "50%", backgroundColor: "#e0f2fe", display: "flex", alignItems: "center", justifyContent: "center" }}>
+                        <CheckCircle2 style={{ width: 46, height: 46, color: "#0284c7" }} />
+                      </div>
+                      <p style={{ fontWeight: 800, fontSize: 18, marginTop: 12, color: "#0369a1" }}>Checked in</p>
+                      <p style={{ fontSize: 12, color: "#6b7280", marginTop: 4, textAlign: "center" }}>
+                        Admitted {o.used_at ? format(new Date(o.used_at), "d MMM yyyy 'at' h:mm a") : ""}. Enjoy the event!
+                      </p>
+                      <p style={{ fontFamily: "ui-monospace, monospace", fontSize: 12, letterSpacing: "0.14em", marginTop: 10, color: "#9ca3af" }}>{o.ticket_code}</p>
+                    </>
+                  ) : (
+                    <>
+                      <div style={{ width: 84, height: 84, borderRadius: "50%", backgroundColor: "#f3f4f6", display: "flex", alignItems: "center", justifyContent: "center" }}>
+                        <Clock style={{ width: 40, height: 40, color: "#9ca3af" }} />
+                      </div>
+                      <p style={{ fontWeight: 700, fontSize: 16, marginTop: 12, color: "#4b5563" }}>This event has ended</p>
+                      <p style={{ fontSize: 12, color: "#9ca3af", marginTop: 4 }}>The ticket can no longer be used.</p>
+                    </>
                   )}
                 </div>
               </div>
 
-              {expired && (
-                <div style={{
-                  position: "absolute", top: 12, right: 12, zIndex: 4,
-                  backgroundColor: "#dc2626", color: "#fff", fontSize: 11,
-                  fontWeight: 600, padding: "4px 12px", borderRadius: 999,
-                  display: "flex", alignItems: "center", gap: 4,
-                }}>
-                  <Clock style={{ width: 12, height: 12 }} /> Expired
-                </div>
-              )}
-              {approved && !expired && (
-                <div style={{
-                  position: "absolute", top: 12, right: 12, zIndex: 4,
-                  backgroundColor: "#059669", color: "#fff", fontSize: 11,
-                  fontWeight: 600, padding: "4px 12px", borderRadius: 999,
-                  display: "flex", alignItems: "center", gap: 4,
-                }}>
-                  <CheckCircle2 style={{ width: 12, height: 12 }} /> Approved
+              {siblings.length > 1 && (
+                <div className="mt-4 flex items-center justify-between">
+                  <Button variant="ghost" size="sm" disabled={index <= 0} onClick={() => open(siblings[index - 1].id)} className="gap-1">
+                    <ChevronLeft className="h-4 w-4" /> Previous
+                  </Button>
+                  <span className="text-xs text-muted-foreground">Ticket {index + 1} of {siblings.length}</span>
+                  <Button variant="ghost" size="sm" disabled={index >= siblings.length - 1} onClick={() => open(siblings[index + 1].id)} className="gap-1">
+                    Next <ChevronRight className="h-4 w-4" />
+                  </Button>
                 </div>
               )}
             </div>
-            {/* --- END IMAGE WRAPPER --- */}
 
-            {/* Perforated divider */}
-            <div style={{ position: "relative", height: 1, overflow: "visible" }}>
-              <div style={{
-                position: "absolute", left: -12, top: -12,
-                width: 24, height: 24, borderRadius: "50%", backgroundColor: "#f3f4f6",
-              }} />
-              <div style={{
-                position: "absolute", right: -12, top: -12,
-                width: 24, height: 24, borderRadius: "50%", backgroundColor: "#f3f4f6",
-              }} />
-              <div style={{ borderTop: "2px dashed #e5e7eb", margin: "0 24px" }} />
-            </div>
-
-            {/* Ticket info */}
-            <div style={{ padding: "20px 20px 24px" }}>
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14, fontSize: 13, marginBottom: 24 }}>
-                <div>
-                  <p style={{ color: "#9ca3af", fontSize: 10, textTransform: "uppercase", letterSpacing: "0.05em", marginBottom: 4 }}>
-                    Ticket Type
-                  </p>
-                  <p style={{ fontWeight: 600 }}>{order.ticket_types?.name || "General"}</p>
-                </div>
-                <div>
-                  <p style={{ color: "#9ca3af", fontSize: 10, textTransform: "uppercase", letterSpacing: "0.05em", marginBottom: 4 }}>
-                    Amount Paid
-                  </p>
-                  <p style={{ fontWeight: 600 }}>₦{Number(order.total_amount).toLocaleString()}</p>
-                </div>
-                <div>
-                  <p style={{ color: "#9ca3af", fontSize: 10, textTransform: "uppercase", letterSpacing: "0.05em", marginBottom: 4 }}>
-                    Status
-                  </p>
-                  <p style={{ fontWeight: 600, color: expired ? "#dc2626" : approved ? "#059669" : "#059669" }}>
-                    {expired ? "Expired" : approved ? "Approved" : "Active"}
-                  </p>
-                </div>
-              </div>
-
-              {approved && !expired ? (
-                <div style={{ display: "flex", flexDirection: "column", alignItems: "center", padding: "24px 0" }}>
-                  <div style={{
-                    width: 100, height: 100, borderRadius: "50%",
-                    backgroundColor: "#059669", display: "flex", alignItems: "center", justifyContent: "center",
-                  }}>
-                    <CheckCircle2 style={{ width: 56, height: 56, color: "#ffffff" }} />
-                  </div>
-                  <p style={{ fontWeight: 700, fontSize: 18, marginTop: 14, color: "#059669" }}>
-                    Approved
-                  </p>
-                  <p style={{ fontSize: 11, color: "#9ca3af", marginTop: 4 }}>
-                    This ticket has been verified and admitted
-                  </p>
-                  {order.used_at && (
-                    <p style={{ fontSize: 10, color: "#9ca3af", marginTop: 2 }}>
-                      {new Date(order.used_at).toLocaleString("en-NG", { dateStyle: "medium", timeStyle: "short" })}
-                    </p>
-                  )}
-                </div>
-              ) : !expired ? (
-                <div style={{ display: "flex", flexDirection: "column", alignItems: "center" }}>
-                  <div style={{
-                    backgroundColor: "#fff", padding: 16, borderRadius: 12,
-                    border: "1px solid #f3f4f6", boxShadow: "0 1px 3px rgba(0,0,0,0.08)",
-                  }}>
-                    <QRCodeSVG value={verifyUrl(order)} size={160} level="H" includeMargin={false} />
-                  </div>
-                  <p style={{ fontFamily: "monospace", fontSize: 16, marginTop: 14, letterSpacing: "0.2em", fontWeight: 700, color: "#1f2937" }}>
-                    {order.ticket_code || "—"}
-                  </p>
-                  <p style={{ fontSize: 11, color: "#9ca3af", marginTop: 4 }}>
-                    Present this QR code at the venue entrance
-                  </p>
-                </div>
-              ) : (
-                <div style={{ textAlign: "center", padding: "24px 0" }}>
-                  <Clock style={{ width: 40, height: 40, color: "#d1d5db", margin: "0 auto 8px" }} />
-                  <p style={{ fontSize: 14, fontWeight: 500, color: "#9ca3af" }}>Event has ended</p>
-                  <p style={{ fontSize: 11, color: "#d1d5db", marginTop: 2 }}>
-                    This ticket is no longer valid
-                  </p>
+            {/* Side panel */}
+            <div className="space-y-4">
+              {st === "valid" && (
+                <div className="rounded-2xl border border-border/60 bg-card p-5">
+                  <p className="font-display text-base font-bold">At the door</p>
+                  <ul className="mt-3 space-y-3 text-sm text-muted-foreground">
+                    <li className="flex gap-3"><Sun className="mt-0.5 h-4 w-4 shrink-0 text-primary" /> Turn your screen brightness up so the QR scans fast.</li>
+                    <li className="flex gap-3"><QrCode className="mt-0.5 h-4 w-4 shrink-0 text-primary" /> Each QR code admits one person, once.</li>
+                    <li className="flex gap-3"><Download className="mt-0.5 h-4 w-4 shrink-0 text-primary" /> Save it as an image in case you lose signal at the venue.</li>
+                  </ul>
                 </div>
               )}
+              <div className="grid gap-2">
+                {st === "valid" && (
+                  <Button onClick={downloadTicket} disabled={downloading} className="h-11 gap-2 rounded-xl">
+                    <Download className="h-4 w-4" /> {downloading ? "Creating image…" : "Save ticket as image"}
+                  </Button>
+                )}
+                {o.ticket_code && (
+                  <Button
+                    variant="outline"
+                    className="h-11 gap-2 rounded-xl"
+                    onClick={() => navigator.clipboard.writeText(o.ticket_code!).then(() => toast.success("Ticket code copied"))}
+                  >
+                    <Copy className="h-4 w-4" /> Copy ticket code
+                  </Button>
+                )}
+                {o.events?.id && (
+                  <Button asChild variant="ghost" className="h-11 gap-2 rounded-xl">
+                    <Link to={`/dashboard/event/${o.events.id}`}><ExternalLink className="h-4 w-4" /> View event page</Link>
+                  </Button>
+                )}
+              </div>
+              <p className="px-1 text-xs text-muted-foreground">
+                Bought {o.created_at ? format(new Date(o.created_at), "d MMM yyyy, h:mm a") : ""}. Problem with this ticket?{" "}
+                <Link to="/support" className="text-primary hover:underline">Get help</Link>
+              </p>
             </div>
           </div>
-
-          {!expired && !approved && (
-            <Button
-              onClick={downloadTicket}
-              disabled={downloading}
-              className="w-full mt-4"
-              variant="outline"
-              size="sm"
-            >
-              <Download className="w-4 h-4 mr-2" />
-              {downloading ? "Generating…" : "Download Ticket as PNG"}
-            </Button>
-          )}
         </div>
       </DashboardLayout>
     );
   }
 
-  // List view
+  // ---------------- List ----------------
   return (
     <DashboardLayout>
-      <div className="max-w-md mx-auto">
-        <h1 className="font-display text-xl font-bold mb-4">My Tickets</h1>
-        {loading ? (
-          <div className="flex justify-center py-12">
-            <div className="animate-spin rounded-full h-6 w-6 border-b-2 border-primary" />
+      <div className="mx-auto max-w-4xl space-y-6">
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <h1 className="font-display text-2xl font-bold sm:text-3xl">My Tickets</h1>
+            <p className="mt-1 text-sm text-muted-foreground">Tap a ticket to show its QR code at the door.</p>
           </div>
-        ) : orders.length === 0 ? (
-          <Card className="border-border/40">
-            <CardContent className="p-8 text-center">
-              <Ticket className="w-12 h-12 text-muted-foreground/30 mx-auto mb-3" />
-              <p className="font-medium text-sm mb-1">No tickets yet</p>
-              <p className="text-xs text-muted-foreground">
-                Purchase tickets to events and they'll appear here
-              </p>
-            </CardContent>
-          </Card>
-        ) : (
-          <div className="space-y-3">
-            {orders.map((order) => {
-              const expired = isExpired(order);
-              const approved = isApproved(order);
-              const eventDate = order.events?.date ? new Date(order.events.date) : null;
-
-              return (
-                <motion.div
-                  key={order.id}
-                  initial={{ opacity: 0, y: 10 }}
-                  animate={{ opacity: 1, y: 0 }}
+          {orders.length > 0 && (
+            <div className="flex gap-1 rounded-xl bg-muted/50 p-1">
+              {([["upcoming", "Upcoming", upcoming.length], ["past", "Past", past.length]] as const).map(([k, l, n]) => (
+                <button
+                  key={k}
+                  onClick={() => setTab(k)}
+                  className={cn("flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors",
+                    tab === k ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground")}
                 >
-                  <button
-                    onClick={() => setSelectedOrder(order)}
-                    className="w-full text-left"
-                  >
-                    <Card
-                      className={`border-border/40 transition-all hover:shadow-md hover:border-border/70 ${
-                        expired ? "opacity-50" : ""
-                      }`}
-                    >
-                      <CardContent className="p-0">
-                        <div className="flex items-stretch">
-                          {/* LIST VIEW IMAGE FALLBACK FIX */}
-                          <div className="w-20 shrink-0 relative overflow-hidden rounded-l-xl bg-gradient-to-br from-primary/20 to-primary/5 flex items-center justify-center">
-                            <Ticket className="w-5 h-5 text-primary/30 absolute" />
-                            {order.events?.banner_url && (
-                              <img
-                                src={order.events.banner_url}
-                                alt=""
-                                onError={(e) => { e.currentTarget.style.display = 'none'; }}
-                                className="absolute inset-0 w-full h-full object-cover z-10"
-                              />
-                            )}
-                          </div>
-                          
-                          <div className="flex-1 p-3 flex flex-col justify-center min-w-0">
-                            <div className="flex items-start justify-between gap-2">
-                              <p className="font-semibold text-sm truncate">
-                                {order.events?.title || "Event"}
-                              </p>
-                              <div className="shrink-0 flex items-center gap-1">
-                                {expired ? (
-                                  <span className="text-[9px] bg-destructive/10 text-destructive px-1.5 py-0.5 rounded-full font-semibold">
-                                    Expired
-                                  </span>
-                                ) : approved ? (
-                                  <span className="text-[9px] bg-emerald-100 text-emerald-700 px-1.5 py-0.5 rounded-full font-semibold">
-                                    Approved
-                                  </span>
-                                ) : (
-                                  <span className="text-[9px] bg-primary/10 text-primary px-1.5 py-0.5 rounded-full font-semibold">
-                                    Active
-                                  </span>
-                                )}
-                                <ChevronRight className="w-3.5 h-3.5 text-muted-foreground" />
-                              </div>
-                            </div>
-                            <div className="flex items-center gap-3 mt-1 text-[10px] text-muted-foreground">
-                              {eventDate && (
-                                <span className="flex items-center gap-1">
-                                  <Calendar className="w-3 h-3" />
-                                  {eventDate.toLocaleDateString("en-NG", {
-                                    month: "short",
-                                    day: "numeric",
-                                  })}
-                                </span>
-                              )}
-                              {order.events?.venue && (
-                                <span className="flex items-center gap-1 truncate">
-                                  <MapPin className="w-3 h-3 shrink-0" />
-                                  {order.events.venue}
-                                </span>
-                              )}
-                            </div>
-                            <p className="text-[10px] text-muted-foreground mt-1">
-                              {order.ticket_types?.name} · ₦
-                              {Number(order.total_amount).toLocaleString()}
-                            </p>
-                          </div>
+                  {l} <span className={cn("rounded-full px-1.5 text-[10px]", tab === k ? "bg-primary/10 text-primary" : "bg-muted")}>{n}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {loading ? (
+          <div className="space-y-3">{Array.from({ length: 3 }).map((_, i) => <div key={i} className="h-32 animate-pulse rounded-2xl bg-muted/50" />)}</div>
+        ) : orders.length === 0 ? (
+          <div className="relative overflow-hidden rounded-3xl border border-border/60 bg-card px-6 py-14 text-center">
+            <div className="pointer-events-none absolute inset-x-0 -top-24 mx-auto h-48 w-[26rem] rounded-full bg-primary/20 blur-3xl" />
+            <div className="relative mx-auto mb-5 flex h-16 w-16 items-center justify-center rounded-2xl bg-primary/10 text-primary ring-1 ring-primary/20">
+              <Ticket className="h-7 w-7" />
+            </div>
+            <h2 className="relative font-display text-xl font-bold">No tickets yet</h2>
+            <p className="relative mx-auto mt-2 max-w-sm text-sm text-muted-foreground">When you get tickets, they show up here with a QR code for the door.</p>
+            <Button asChild className="relative mt-6 h-11 gap-2 rounded-xl px-5">
+              <Link to="/dashboard/browse-events"><Compass className="h-4 w-4" /> Find events</Link>
+            </Button>
+          </div>
+        ) : shown.length === 0 ? (
+          <p className="rounded-2xl border border-dashed border-border/60 py-12 text-center text-sm text-muted-foreground">
+            {tab === "upcoming" ? "No upcoming tickets." : "No past tickets yet."}
+          </p>
+        ) : (
+          <div className="space-y-4">
+            {shown.map((g, i) => {
+              const d = g.event?.date ? new Date(g.event.date) : null;
+              const first = g.orders[0];
+              const validCount = g.orders.filter((o) => stateOf(o) === "valid").length;
+              const usedCount = g.orders.filter((o) => stateOf(o) === "used").length;
+              const st: State = validCount ? "valid" : usedCount ? "used" : "ended";
+              return (
+                <motion.div key={g.event?.id || first.id} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: Math.min(i, 6) * 0.04 }}>
+                  <div className={cn("group flex overflow-hidden rounded-2xl border border-border/60 bg-card transition-all hover:border-primary/30 hover:shadow-lg", tab === "past" && "opacity-80")}>
+                    {/* Event side */}
+                    <button onClick={() => open(first.id)} className="flex min-w-0 flex-1 text-left">
+                      <EventBanner src={g.event?.banner_url} alt="" className="hidden w-40 shrink-0 sm:block" />
+                      <div className="min-w-0 flex-1 p-4">
+                        <div className="flex items-center gap-2">
+                          <span className={cn("rounded-full px-2 py-0.5 text-[10px] font-semibold", STATE[st].cls)}>{STATE[st].label}</span>
+                          {d && tab === "upcoming" && <span className="text-[11px] font-semibold text-primary">{whenLabel(d)}</span>}
                         </div>
-                      </CardContent>
-                    </Card>
-                  </button>
+                        <h3 className="mt-1.5 line-clamp-1 font-display text-base font-bold">{g.event?.title || "Event"}</h3>
+                        <div className="mt-1 space-y-0.5 text-xs text-muted-foreground">
+                          {d && <p className="flex items-center gap-1.5"><Calendar className="h-3.5 w-3.5" />{format(d, "EEE, d MMM yyyy · h:mm a")}</p>}
+                          {g.event?.venue && <p className="flex items-center gap-1.5 truncate"><MapPin className="h-3.5 w-3.5 shrink-0" />{g.event.venue}</p>}
+                        </div>
+                      </div>
+                    </button>
+                    {/* Stub side */}
+                    <button
+                      onClick={() => open(first.id)}
+                      className="relative flex w-28 shrink-0 flex-col items-center justify-center gap-1 border-l-2 border-dashed border-border/70 bg-muted/30 px-3 text-center transition-colors group-hover:bg-primary/5 sm:w-32"
+                    >
+                      <span className="absolute -left-[9px] -top-2 h-4 w-4 rounded-full bg-background" />
+                      <span className="absolute -bottom-2 -left-[9px] h-4 w-4 rounded-full bg-background" />
+                      <QrCode className={cn("h-7 w-7", st === "valid" ? "text-primary" : "text-muted-foreground/50")} />
+                      <span className="font-display text-lg font-bold leading-none">×{g.orders.length}</span>
+                      <span className="text-[10px] text-muted-foreground">{g.orders.length === 1 ? "ticket" : "tickets"}</span>
+                    </button>
+                  </div>
+                  {g.orders.length > 1 && (
+                    <div className="mt-2 flex flex-wrap gap-1.5 pl-1">
+                      {g.orders.map((o, n) => (
+                        <button
+                          key={o.id}
+                          onClick={() => open(o.id)}
+                          className="inline-flex items-center gap-1 rounded-full border border-border/60 px-2.5 py-1 text-[11px] text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground"
+                        >
+                          #{n + 1} {o.ticket_types?.name || "Ticket"}
+                          {stateOf(o) === "used" && <CheckCircle2 className="h-3 w-3 text-sky-500" />}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </motion.div>
               );
             })}

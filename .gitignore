@@ -22,3 +22,9 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Data exported from the old Supabase project (contains personal data)
+migration-export/
+
+# Supabase CLI local state
+supabase/.temp/

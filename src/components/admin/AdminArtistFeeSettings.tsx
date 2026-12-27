@@ -21,53 +21,64 @@ export const AdminArtistFeeSettings = () => {
 
   const fetchSettings = async () => {
     try {
-      // Fetch fees from app_settings
-      const { data: feeData } = await supabase
+      const { data: feeData, error } = await supabase
         .from("app_settings")
         .select("key, value")
-        .in("key", ["artist_fee", "challenge_entry_fee"]);
+        .in("key", ["artist_fee_amount", "artist_fee", "challenge_entry_fee"]);
+      if (error) throw error;
 
-      if (feeData) {
-        feeData.forEach((s: any) => {
-          if (s.key === "artist_fee") setArtistFee(Number(s.value) || 10000);
-          if (s.key === "challenge_entry_fee") setChallengeEntryFee(Number(s.value) || 0);
-        });
-      }
-      
-      setLoading(false);
+      const get = (k: string) => {
+        const row = (feeData || []).find((s: any) => s.key === k);
+        const n = row ? Number(row.value) : NaN;
+        return Number.isFinite(n) ? n : undefined;
+      };
+      // Checkout charges artist_fee_amount first, so show that one.
+      setArtistFee(get("artist_fee_amount") ?? get("artist_fee") ?? 1000);
+      setChallengeEntryFee(get("challenge_entry_fee") ?? 0);
+      return { artist: get("artist_fee_amount"), challenge: get("challenge_entry_fee") };
     } catch (err) {
       console.error("Error fetching settings:", err);
+      return null;
+    } finally {
       setLoading(false);
     }
   };
 
   const handleSave = async () => {
+    const artist = Math.max(0, Math.round(Number(artistFee) || 0));
+    const challenge = Math.max(0, Math.round(Number(challengeEntryFee) || 0));
     setSaving(true);
     try {
-      // Update both fees via edge function (bypasses RLS)
-      const { data: session } = await supabase.auth.getSession();
-      const res = await fetch(
-        `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/admin-actions`,
-        {
+      // Admins can write app_settings directly (RLS: "Admins can manage settings").
+      const now = new Date().toISOString();
+      const rows = [
+        { key: "artist_fee_amount", value: String(artist), updated_at: now },
+        { key: "artist_fee", value: String(artist), updated_at: now },
+        { key: "challenge_entry_fee", value: String(challenge), updated_at: now },
+      ];
+      const { error: upErr } = await supabase.from("app_settings").upsert(rows, { onConflict: "key" });
+
+      if (upErr) {
+        // Fall back to the admin edge function.
+        const { data: session } = await supabase.auth.getSession();
+        const res = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/admin-actions`, {
           method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${session.session?.access_token}`,
-          },
-          body: JSON.stringify({
-            action: "update_fees",
-            artistFee: artistFee,
-            challengeEntryFee: challengeEntryFee,
-          }),
-        }
-      );
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.session?.access_token}` },
+          body: JSON.stringify({ action: "update_fees", artistFee: artist, challengeEntryFee: challenge }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || upErr.message || "Failed to update fees");
+      }
 
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Failed to update fees");
+      // Read back so we only say "saved" when the database really has it.
+      const saved = await fetchSettings();
+      if (!saved || saved.artist !== artist || saved.challenge !== challenge) {
+        throw new Error("The new fees did not save. Check that your account has the admin role.");
+      }
 
-      toast({ 
+      toast({
         title: "Settings saved!",
-        description: `Artist: ₦${artistFee.toLocaleString()}, Challenge: ₦${challengeEntryFee.toLocaleString()}`
+        description: `Artist: ₦${artist.toLocaleString()}, Challenge: ₦${challenge.toLocaleString()}`,
       });
     } catch (err: any) {
       toast({ title: "Error", description: err.message, variant: "destructive" });

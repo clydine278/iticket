@@ -1,132 +1,70 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { createHmac } from "node:crypto";
+import { createHmac, timingSafeEqual } from "node:crypto";
+
+// Paystack webhook.
+// Set this URL in Paystack Dashboard -> Settings -> API Keys & Webhooks:
+//   https://<project-ref>.supabase.co/functions/v1/paystack-webhook
+// Deploy with JWT verification OFF (Paystack does not send a Supabase token):
+//   supabase functions deploy paystack-webhook --no-verify-jwt
+//
+// Security:
+//  - Rejects any request without a valid x-paystack-signature (HMAC SHA-512).
+//  - Never trusts metadata. It looks up the payment intent the server created
+//    and only issues tickets if the amount paid matches exactly.
+//  - Idempotent: Paystack retries and the browser callback can both arrive;
+//    tickets are only issued once.
 
 Deno.serve(async (req) => {
-  if (req.method !== "POST") {
-    return new Response("Method not allowed", { status: 405 });
-  }
+  if (req.method !== "POST") return new Response("Method not allowed", { status: 405 });
 
   const PAYSTACK_SECRET = Deno.env.get("PAYSTACK_SECRET_KEY");
-  if (!PAYSTACK_SECRET) {
-    return new Response("Not configured", { status: 500 });
-  }
+  if (!PAYSTACK_SECRET) return new Response("Not configured", { status: 500 });
 
   const body = await req.text();
+  const signature = req.headers.get("x-paystack-signature") || "";
+  const expected = createHmac("sha512", PAYSTACK_SECRET).update(body).digest("hex");
 
-  const signature = req.headers.get("x-paystack-signature");
-  if (!signature) {
-    return new Response("No signature", { status: 401 });
-  }
-
-  const hash = createHmac("sha512", PAYSTACK_SECRET).update(body).digest("hex");
-  if (signature !== hash) {
+  const sigBuf = new TextEncoder().encode(signature);
+  const expBuf = new TextEncoder().encode(expected);
+  if (sigBuf.length !== expBuf.length || !timingSafeEqual(sigBuf, expBuf)) {
     return new Response("Invalid signature", { status: 401 });
   }
 
-  const event = JSON.parse(body);
-  console.log("Paystack webhook event:", event.event);
-
-  if (event.event === "charge.success") {
-    const data = event.data;
-    const meta = data.metadata || {};
-    const userId = meta.user_id;
-    const reference = data.reference;
-    const amountInNaira = data.amount / 100;
-    const customerEmail = data.customer?.email || "";
-    const channel = data.channel || "card";
-    const cardType = data.authorization?.card_type || "";
-    const last4 = data.authorization?.last4 || "";
-
-    // Handle artist fee payment
-    if (meta.type === "artist_fee") {
-      const adminSupabase = createClient(
-        Deno.env.get("SUPABASE_URL")!,
-        Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!
-      );
-      const { error } = await adminSupabase
-        .from("profiles")
-        .update({ artist_fee_paid: true })
-        .eq("id", userId);
-      if (error) console.error("Artist fee update error:", error);
-      else console.log(`✅ Artist fee paid for user: ${userId}`);
-      return new Response("OK", { status: 200 });
-    }
-
-    if (!userId || !meta.event_id) {
-      console.log("Missing user_id or event_id in metadata, skipping");
-      return new Response("OK", { status: 200 });
-    }
-
-    const adminSupabase = createClient(
-      Deno.env.get("SUPABASE_URL")!,
-      Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!
-    );
-
-    // Prevent duplicate processing
-    const { data: existing } = await adminSupabase
-      .from("orders")
-      .select("id")
-      .eq("payment_reference", reference)
-      .limit(1);
-
-    if (existing && existing.length > 0) {
-      console.log("Order already exists for reference:", reference);
-      return new Response("Already processed", { status: 200 });
-    }
-
-    const generateTicketCode = () => {
-      const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-      let code = "TKT-";
-      for (let i = 0; i < 8; i++) {
-        code += chars.charAt(Math.floor(Math.random() * chars.length));
-      }
-      return code;
-    };
-
-    // Insert ONE order row PER individual ticket (not per ticket type)
-    const tickets = meta.tickets || [];
-    for (const ticket of tickets) {
-      const pricePerTicket = ticket.quantity > 0 ? ticket.total / ticket.quantity : ticket.total;
-      for (let i = 0; i < ticket.quantity; i++) {
-        const ticketCode = generateTicketCode();
-        const { error } = await adminSupabase.from("orders").insert({
-          user_id: userId,
-          event_id: meta.event_id,
-          ticket_type_id: ticket.ticket_type_id,
-          quantity: 1,
-          total_amount: pricePerTicket,
-          status: "confirmed",
-          payment_method: `paystack_${channel}`,
-          payment_reference: reference,
-          qr_code: crypto.randomUUID(),
-          ticket_code: ticketCode,
-        });
-        if (error) console.error("Order insert error:", error);
-      }
-
-      // Decrement available quantity by incrementing sold count
-      const { error: soldErr } = await adminSupabase.rpc("increment_sold", {
-        _ticket_type_id: ticket.ticket_type_id,
-        _qty: ticket.quantity,
-      });
-      if (soldErr) console.error("Increment sold error:", soldErr);
-    }
-
-    const paymentDetail = last4 ? `${cardType} ****${last4}` : channel;
-    const description = `Tickets for ${meta.event_title || "event"} (${paymentDetail})`;
-
-    const { error: txError } = await adminSupabase.from("transactions").insert({
-      user_id: userId,
-      amount: amountInNaira,
-      type: "ticket_purchase",
-      description,
-      reference_id: meta.event_id,
-      status: "completed",
-    });
-    if (txError) console.error("Transaction insert error:", txError);
-
-    console.log(`✅ Processed charge.success: ${reference}, ₦${amountInNaira}, ${customerEmail}`);
+  let event: { event?: string; data?: Record<string, unknown> };
+  try {
+    event = JSON.parse(body);
+  } catch {
+    return new Response("Bad payload", { status: 400 });
   }
 
+  if (event.event !== "charge.success" || !event.data) {
+    return new Response("Ignored", { status: 200 });
+  }
+
+  const data = event.data as {
+    reference: string;
+    amount: number;
+    currency: string;
+    channel?: string;
+    status?: string;
+  };
+  if (data.status && data.status !== "success") return new Response("Ignored", { status: 200 });
+
+  const admin = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+
+  const { data: result, error } = await admin.rpc("fulfill_payment", {
+    _reference: data.reference,
+    _amount_kobo: data.amount,
+    _currency: data.currency,
+    _channel: data.channel || "card",
+  });
+
+  if (error) {
+    console.error("fulfill_payment failed:", data.reference, error.message);
+    // 500 makes Paystack retry later.
+    return new Response("Error", { status: 500 });
+  }
+
+  console.log(`charge.success ${data.reference}: ${result}`);
   return new Response("OK", { status: 200 });
 });

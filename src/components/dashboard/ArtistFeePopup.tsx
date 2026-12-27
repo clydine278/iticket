@@ -38,22 +38,11 @@ export const ArtistFeePopup = () => {
     if (!user) return;
     setPaying(true);
     try {
-      const { data, error } = await supabase.functions.invoke("paystack", {
-        body: {
-          email: user.email,
-          amount: feeAmount,
-          metadata: { type: "artist_fee", user_id: user.id },
-          callback_url: `${window.location.origin}/dashboard/payment-callback?type=artist_fee`,
-        },
-        headers: { "x-action": "initialize" },
-      });
-
-      // The function uses query params, so let's call it differently
+      // The server decides the fee amount; "amount" below is ignored.
       const session = await supabase.auth.getSession();
       const token = session.data.session?.access_token;
-      const projectId = import.meta.env.VITE_SUPABASE_PROJECT_ID;
       const res = await fetch(
-        `https://${projectId}.supabase.co/functions/v1/paystack?action=initialize`,
+        `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/paystack?action=initialize`,
         {
           method: "POST",
           headers: {

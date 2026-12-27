@@ -1,18 +1,20 @@
 import { useEffect, useState } from "react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
 import { motion } from "framer-motion";
-import { Ticket, Trophy, ArrowRight, Calendar, MapPin, Share2, ChevronRight } from "lucide-react";
+import { Ticket, Trophy, ArrowRight, ArrowUpRight, ChevronRight, Sparkles, Compass, ShoppingBag, TicketCheck, Tickets, CalendarRange } from "lucide-react";
 import { Link } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
 import { supabase } from "@/integrations/supabase/client";
 import { format } from "date-fns";
-import { toast } from "@/hooks/use-toast";
+import EventCard from "@/components/EventCard";
 
-// Removed "Book Artist" from quickActions - personal users can't book artists
 const quickActions = [
-  { title: "Buy Tickets", desc: "Explore upcoming events", icon: Ticket, to: "/dashboard/browse-events", gradient: "from-primary to-orange-600" },
-  { title: "Challenges", desc: "Compete & win prizes", icon: Trophy, to: "/dashboard/browse-challenges", gradient: "from-emerald-500 to-teal-600" },
+  { title: "Browse Events", desc: "Find something to do", icon: Compass, to: "/dashboard/browse-events", tone: "from-orange-500/20 to-orange-500/5 text-orange-500 ring-orange-500/20" },
+  { title: "My Tickets", desc: "QR codes for entry", icon: Ticket, to: "/dashboard/tickets", tone: "from-sky-500/20 to-sky-500/5 text-sky-500 ring-sky-500/20" },
+  { title: "Challenges", desc: "Compete & win prizes", icon: Trophy, to: "/dashboard/browse-challenges", tone: "from-emerald-500/20 to-emerald-500/5 text-emerald-500 ring-emerald-500/20" },
+  { title: "Orders", desc: "Your purchase history", icon: ShoppingBag, to: "/dashboard/orders", tone: "from-violet-500/20 to-violet-500/5 text-violet-500 ring-violet-500/20" },
 ];
 
 const item = { hidden: { opacity: 0, y: 20 }, show: { opacity: 1, y: 0 } };
@@ -24,149 +26,174 @@ const PersonalDashboard = () => {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    const fetch = async () => {
+    const load = async () => {
+      const nowIso = new Date().toISOString();
       const [ordersRes, eventsRes] = await Promise.all([
-        user ? supabase.from("orders").select("*, events(title, date, venue)").eq("user_id", user.id).order("created_at", { ascending: false }).limit(5) : Promise.resolve({ data: [] }),
-        supabase.from("events").select("*, ticket_types(price)").eq("status", "published").order("date", { ascending: true }).limit(5),
+        user
+          ? supabase.from("orders").select("*, events(title, date, venue)").eq("user_id", user.id).order("created_at", { ascending: false }).limit(20)
+          : Promise.resolve({ data: [] as any[] }),
+        supabase
+          .from("events")
+          .select("id, title, date, venue, city, category, banner_url, ticket_types(price, quantity, sold)")
+          .eq("status", "published")
+          .gte("date", nowIso)
+          .order("date", { ascending: true })
+          .limit(4),
       ]);
       setOrders(ordersRes.data || []);
       setEvents(eventsRes.data || []);
       setLoading(false);
     };
-    fetch();
+    load();
   }, [user]);
 
-  const activeTickets = orders.filter((o) => o.status === "confirmed").length;
+  const confirmed = orders.filter((o) => o.status === "confirmed");
+  const upcomingTickets = confirmed.filter((o) => o.events?.date && new Date(o.events.date) >= new Date() && !o.used_at);
+  const nextTicket = [...upcomingTickets].sort((a, b) => +new Date(a.events.date) - +new Date(b.events.date))[0];
 
-  const handleShare = async (event: any) => {
-    const url = `${window.location.origin}/dashboard/event/${event.id}`;
-    if (navigator.share) {
-      try { await navigator.share({ title: event.title, text: `Check out ${event.title}!`, url }); } catch {}
-    } else {
-      await navigator.clipboard.writeText(url);
-      toast({ title: "Link copied!", description: "Event link copied to clipboard." });
-    }
-  };
+  const stats = [
+    { label: "Upcoming tickets", value: upcomingTickets.length, icon: TicketCheck, tone: "bg-orange-500/10 text-orange-500" },
+    { label: "All tickets", value: confirmed.length, icon: Tickets, tone: "bg-sky-500/10 text-sky-500" },
+    { label: "Events this month", value: events.filter((e) => new Date(e.date).getMonth() === new Date().getMonth()).length, icon: CalendarRange, tone: "bg-emerald-500/10 text-emerald-500" },
+  ];
 
   return (
-    <div className="space-y-6">
-      {/* Quick Actions - Now only 2 items for personal users */}
-      <div className="grid grid-cols-2 gap-3">
-        {quickActions.map((action) => (
-          <motion.div key={action.title} variants={item}>
-            <Link to={action.to}>
-              <Card className="group hover:shadow-xl hover:-translate-y-1 transition-all duration-300 border-border/40 cursor-pointer overflow-hidden h-full">
-                <CardContent className="p-3 sm:p-4 text-center">
-                  <div className={`w-10 h-10 sm:w-12 sm:h-12 mx-auto rounded-2xl bg-gradient-to-br ${action.gradient} flex items-center justify-center mb-2 sm:mb-3 shadow-lg`}>
-                    <action.icon className="w-5 h-5 sm:w-6 sm:h-6 text-white" />
-                  </div>
-                  <h3 className="font-semibold text-xs sm:text-sm">{action.title}</h3>
-                  <p className="text-[10px] sm:text-xs text-muted-foreground hidden sm:block mt-0.5">{action.desc}</p>
-                </CardContent>
-              </Card>
-            </Link>
-          </motion.div>
-        ))}
-      </div>
+    <div className="space-y-8">
+      {/* Next event highlight */}
+      {nextTicket && (
+        <motion.div variants={item}>
+          <Link to="/dashboard/tickets">
+            <div className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-primary via-orange-500 to-amber-500 p-5 text-white shadow-lg">
+              <div className="absolute -right-8 -top-8 h-32 w-32 rounded-full bg-white/10" />
+              <div className="absolute -bottom-10 right-16 h-24 w-24 rounded-full bg-white/10" />
+              <p className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-white/80">
+                <Sparkles className="h-3.5 w-3.5" /> Your next event
+              </p>
+              <h3 className="mt-1 font-display text-lg font-bold sm:text-xl">{nextTicket.events.title}</h3>
+              <p className="mt-1 text-xs text-white/85">
+                {format(new Date(nextTicket.events.date), "EEEE, MMM d · h:mm a")}
+                {nextTicket.events.venue ? ` · ${nextTicket.events.venue}` : ""}
+              </p>
+              <span className="mt-3 inline-flex items-center gap-1 rounded-full bg-white/20 px-3 py-1 text-xs font-semibold backdrop-blur">
+                Show my QR code <ArrowRight className="h-3 w-3" />
+              </span>
+            </div>
+          </Link>
+        </motion.div>
+      )}
 
+      {/* Stats */}
+      <motion.div variants={item} className="grid grid-cols-3 gap-3">
+        {stats.map((s) => (
+          <Card key={s.label} className="border-border/50">
+            <CardContent className="p-3 sm:p-4">
+              <div className={`mb-3 flex h-9 w-9 items-center justify-center rounded-xl ${s.tone}`}>
+                <s.icon className="h-[18px] w-[18px]" strokeWidth={2} />
+              </div>
+              <p className="font-display text-xl font-bold sm:text-2xl">{loading ? "–" : s.value}</p>
+              <p className="text-[10px] text-muted-foreground sm:text-xs">{s.label}</p>
+            </CardContent>
+          </Card>
+        ))}
+      </motion.div>
+
+      {/* Quick actions */}
+      <motion.div variants={item} className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        {quickActions.map((a) => (
+          <Link key={a.title} to={a.to}>
+            <Card className="group h-full border-border/50 transition-all hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-md">
+              <CardContent className="relative flex items-center gap-3 p-3 sm:flex-col sm:items-start sm:p-4">
+                <ArrowUpRight className="absolute right-3 top-3 hidden h-4 w-4 text-muted-foreground/40 transition-all group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-foreground sm:block" />
+                <div className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br ring-1 ring-inset transition-transform group-hover:scale-105 ${a.tone}`}>
+                  <a.icon className="h-5 w-5" strokeWidth={2} />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-xs font-semibold sm:text-sm">{a.title}</h3>
+                  <p className="hidden text-[11px] text-muted-foreground sm:block">{a.desc}</p>
+                </div>
+              </CardContent>
+            </Card>
+          </Link>
+        ))}
+      </motion.div>
+
+      {/* Upcoming events */}
       <motion.div variants={item}>
-        <div className="flex items-center justify-between mb-3">
-          <h2 className="font-display text-base sm:text-lg font-semibold">My Tickets</h2>
-          <span className="text-xs text-muted-foreground bg-muted px-2 py-1 rounded-full">{activeTickets} active</span>
+        <div className="mb-3 flex items-end justify-between">
+          <div>
+            <h2 className="font-display text-base font-semibold sm:text-lg">Upcoming Events</h2>
+            <p className="text-xs text-muted-foreground">Grab a ticket before they sell out</p>
+          </div>
+          <Link to="/dashboard/browse-events" className="flex items-center gap-1 text-xs font-medium text-primary hover:underline">
+            See all <ChevronRight className="h-3.5 w-3.5" />
+          </Link>
+        </div>
+        {loading ? (
+          <div className="grid gap-4 sm:grid-cols-2">
+            {[0, 1].map((i) => <Skeleton key={i} className="aspect-[16/12] rounded-2xl" />)}
+          </div>
+        ) : events.length === 0 ? (
+          <Card className="border-2 border-dashed border-border/60 bg-muted/30">
+            <CardContent className="p-6 text-center">
+              <CalendarRange className="mx-auto mb-2 h-8 w-8 text-muted-foreground/40" />
+              <p className="text-sm text-muted-foreground">No upcoming events right now</p>
+            </CardContent>
+          </Card>
+        ) : (
+          <div className="grid gap-4 sm:grid-cols-2">
+            {events.map((event) => <EventCard key={event.id} event={event} />)}
+          </div>
+        )}
+      </motion.div>
+
+      {/* Recent tickets */}
+      <motion.div variants={item}>
+        <div className="mb-3 flex items-center justify-between">
+          <h2 className="font-display text-base font-semibold sm:text-lg">Recent Tickets</h2>
+          <span className="rounded-full bg-muted px-2 py-1 text-xs text-muted-foreground">{upcomingTickets.length} upcoming</span>
         </div>
         {orders.length === 0 ? (
-          <Card className="border-dashed border-2 border-border/60 bg-muted/30">
-            <CardContent className="p-6 sm:p-8 text-center">
-              <Ticket className="w-10 h-10 text-muted-foreground/40 mx-auto mb-3" />
-              <p className="text-sm text-muted-foreground font-medium mb-1">No tickets yet</p>
-              <p className="text-xs text-muted-foreground/70 mb-4">Your purchased tickets will appear here</p>
+          <Card className="border-2 border-dashed border-border/60 bg-muted/30">
+            <CardContent className="p-6 text-center sm:p-8">
+              <Ticket className="mx-auto mb-3 h-10 w-10 text-muted-foreground/40" />
+              <p className="mb-1 text-sm font-medium text-muted-foreground">No tickets yet</p>
+              <p className="mb-4 text-xs text-muted-foreground/70">Tickets you buy will appear here</p>
               <Link to="/dashboard/browse-events">
-                <Button size="sm" className="rounded-full text-xs px-6">
-                  Browse Events <ArrowRight className="w-3 h-3 ml-1" />
+                <Button size="sm" className="rounded-full px-6 text-xs">
+                  Browse Events <ArrowRight className="ml-1 h-3 w-3" />
                 </Button>
               </Link>
             </CardContent>
           </Card>
         ) : (
-          <div className="space-y-2">
-            {orders.map((order) => (
-              <Link key={order.id} to="/dashboard/tickets">
-                <Card className="border-border/40 hover:shadow-md hover:border-border/70 transition-all cursor-pointer">
-                  <CardContent className="p-3 flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-primary/10 to-accent flex items-center justify-center shrink-0">
-                      <Ticket className="w-5 h-5 text-primary" />
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <p className="font-semibold text-sm truncate">{(order.events as any)?.title || "Event"}</p>
-                      <p className="text-[11px] text-muted-foreground">{order.quantity} ticket(s) · ₦{Number(order.total_amount).toLocaleString()}</p>
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <span className={`text-[10px] px-2 py-0.5 rounded-full font-medium ${order.status === "confirmed" ? "bg-emerald-100 text-emerald-700" : "bg-muted text-muted-foreground"}`}>{order.status}</span>
-                      <ChevronRight className="w-3.5 h-3.5 text-muted-foreground" />
-                    </div>
-                  </CardContent>
-                </Card>
+          <Card className="divide-y divide-border/50 overflow-hidden border-border/50">
+            {orders.slice(0, 5).map((order) => (
+              <Link key={order.id} to="/dashboard/tickets" className="flex items-center gap-3 p-3 transition-colors hover:bg-muted/40">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary/10">
+                  <Ticket className="h-5 w-5 text-primary" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm font-semibold">{order.events?.title || "Event"}</p>
+                  <p className="text-[11px] text-muted-foreground">
+                    {order.events?.date ? format(new Date(order.events.date), "MMM d, yyyy") : ""} ·{" "}
+                    {Number(order.total_amount) === 0 ? "Free" : `₦${Number(order.total_amount).toLocaleString()}`}
+                  </p>
+                </div>
+                <span
+                  className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                    order.used_at
+                      ? "bg-muted text-muted-foreground"
+                      : order.status === "confirmed"
+                        ? "bg-emerald-500/15 text-emerald-600"
+                        : "bg-muted text-muted-foreground"
+                  }`}
+                >
+                  {order.used_at ? "used" : order.status}
+                </span>
+                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
               </Link>
             ))}
-          </div>
-        )}
-      </motion.div>
-
-      <motion.div variants={item}>
-        <div className="flex items-center justify-between mb-3">
-          <h2 className="font-display text-base sm:text-lg font-semibold">Upcoming Events</h2>
-          <Link to="/dashboard/browse-events" className="text-xs text-primary font-medium hover:underline">See all</Link>
-        </div>
-        {loading ? (
-          <div className="flex justify-center py-6"><div className="animate-spin rounded-full h-6 w-6 border-b-2 border-primary" /></div>
-        ) : events.length === 0 ? (
-          <Card className="border-dashed border-2 border-border/60 bg-muted/30">
-            <CardContent className="p-6 text-center">
-              <Calendar className="w-8 h-8 text-muted-foreground/40 mx-auto mb-2" />
-              <p className="text-sm text-muted-foreground">No upcoming events</p>
-            </CardContent>
           </Card>
-        ) : (
-          <div className="space-y-3">
-            {events.map((event) => {
-              const cheapest = event.ticket_types?.map((t: any) => t.price).filter((p: number) => p > 0).sort((a: number, b: number) => a - b)[0];
-              return (
-                <Card key={event.id} className="border-border/40 hover:shadow-md transition-all duration-200 group cursor-pointer overflow-hidden">
-                  <Link to={`/dashboard/event/${event.id}`}>
-                    {event.banner_url ? (
-                      <div className="h-28 sm:h-36 w-full overflow-hidden">
-                        <img src={event.banner_url} alt={event.title} className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" />
-                      </div>
-                    ) : (
-                      <div className="h-20 sm:h-28 w-full bg-gradient-to-br from-primary/10 to-accent flex items-center justify-center">
-                        <Calendar className="w-8 h-8 text-primary/40" />
-                      </div>
-                    )}
-                    <CardContent className="p-3">
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0 flex-1">
-                          <p className="font-semibold text-sm truncate">{event.title}</p>
-                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground mt-1">
-                            <span className="flex items-center gap-0.5"><Calendar className="w-3 h-3" /> {format(new Date(event.date), "MMM d, yyyy")}</span>
-                            {event.venue && <span className="flex items-center gap-0.5 truncate"><MapPin className="w-3 h-3 shrink-0" /> {event.venue}</span>}
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <span className="text-xs font-bold text-primary">{cheapest ? `₦${cheapest.toLocaleString()}` : "Free"}</span>
-                          <button
-                            onClick={(e) => { e.preventDefault(); e.stopPropagation(); handleShare(event); }}
-                            className="w-7 h-7 rounded-full bg-muted hover:bg-muted-foreground/10 flex items-center justify-center transition-colors"
-                          >
-                            <Share2 className="w-3 h-3 text-muted-foreground" />
-                          </button>
-                        </div>
-                      </div>
-                    </CardContent>
-                  </Link>
-                </Card>
-              );
-            })}
-          </div>
         )}
       </motion.div>
     </div>
